@@ -1,0 +1,174 @@
+{
+  "families": {
+    "Famiglia Rossi": {
+      "password": "vice2026",
+      "members": [
+        {
+          "name": "Mirko",
+          "role": "Admin",
+          "color": "#00f0ff",
+          "icon": "M",
+          "phone": "393348856125"
+        },
+        {
+          "name": "Elena",
+          "role": "Membro",
+          "color": "#ff2a85",
+          "icon": "E",
+          "phone": ""
+        },
+        {
+          "name": "Leo",
+          "role": "Membro",
+          "color": "#ff9e00",
+          "icon": "L",
+          "phone": ""
+        },
+        {
+          "name": "Sofia",
+          "role": "Membro",
+          "color": "#b84dff",
+          "icon": "S",
+          "phone": ""
+        }
+      ],
+      "appointments": [
+        {
+          "id": "MIS-1001",
+          "title": "Visita Dentistica Leo",
+          "category": "Salute",
+          "date": "2026-12-12",
+          "start_time": "16:30",
+          "end_time": "17:30",
+          "location": "Piazza della Loggia, Brescia",
+          "lat": 45.5398,
+          "lon": 10.2191,
+          "reminder": "1 ora prima",
+          "assigned_to": [
+            "Mirko",
+            "Elena",
+            "Leo"
+          ],
+          "notes": "Portare tessera sanitaria e radiografia precedente.",
+          "completed": false,
+          "wa_last_sent": ""
+        },
+        {
+          "id": "MIS-872D3D",
+          "title": "Cena dai Nonni",
+          "category": "Evento / Tempo Libero",
+          "date": "2026-12-10",
+          "start_time": "20:00",
+          "end_time": "22:00",
+          "location": "Via Inga, 15 - Roè Volciano",
+          "lat": 45.6207873,
+          "lon": 10.5050918,
+          "reminder": "1 ora prima",
+          "assigned_to": [
+            "Mirko",
+            "Elena",
+            "Leo",
+            "Sofia"
+          ],
+          "notes": "Porta regalo zia Erika",
+          "completed": false,
+          "wa_last_sent": ""
+        },
+        {
+          "id": "MIS-F3C365",
+          "title": "Aperitivo con amici - Seconda Bolla",
+          "category": "Evento / Tempo Libero",
+          "date": "2026-12-16",
+          "start_time": "18:30",
+          "end_time": "19:30",
+          "location": "Piazza Caduti, 20, 25089 Villanuova Sul Clisi BS",
+          "lat": 45.6020496,
+          "lon": 10.4550867,
+          "reminder": "30 minuti prima",
+          "assigned_to": [
+            "Mirko"
+          ],
+          "notes": "",
+          "completed": false,
+          "wa_last_sent": ""
+        }
+      ],
+      "whatsapp_config": {
+        "phone_number_id": "",
+        "access_token": "",
+        "api_version": "v27.0",
+        "mode": "text",
+        "template_name": "",
+        "language_code": "it"
+      }
+    },
+    "Famiglia Bianchi": {
+      "password": "family2026",
+      "members": [
+        {
+          "name": "Marco",
+          "role": "Admin",
+          "color": "#00f0ff",
+          "icon": "M",
+          "phone": ""
+        },
+        {
+          "name": "Giulia",
+          "role": "Membro",
+          "color": "#ff2a85",
+          "icon": "G",
+          "phone": ""
+        }
+      ],
+      "appointments": [],
+      "whatsapp_config": {
+        "phone_number_id": "",
+        "access_token": "",
+        "api_version": "v27.0",
+        "mode": "text",
+        "template_name": "",
+        "language_code": "it"
+      }
+    },
+    "Famiglia Carè/Bonomini": {
+      "password": "Lorenzo2011",
+      "whatsapp_config": {
+        "phone_number_id": "",
+        "access_token": "",
+        "api_version": "v27.0",
+        "mode": "text",
+        "template_name": "",
+        "language_code": "it"
+      },
+      "members": [
+        {
+          "name": "Mirko",
+          "role": "Admin",
+          "color": "#00f0ff",
+          "icon": "M",
+          "phone": "+393348856125"
+        }
+      ],
+      "appointments": [
+        {
+          "id": "MIS-818483",
+          "title": "Cena dai Nonni",
+          "category": "Famiglia",
+          "date": "2026-12-10",
+          "start_time": "19:30",
+          "end_time": "22:00",
+          "location": "Via inga 15 - 25077 Roè Volciano",
+          "lat": 45.6152192,
+          "lon": 10.5044287,
+          "reminder": "1 ora prima",
+          "assigned_to": [
+            "Mirko"
+          ],
+          "notes": "Porta regalo zia Erika",
+          "completed": false,
+          "wa_last_sent": ""
+        }
+      ]
+    }
+  }
+}

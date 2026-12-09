@@ -1,0 +1,1552 @@
+import base64
+import json
+import os
+import sqlite3
+import threading
+import time as pytime
+import uuid
+from datetime import datetime, date, time, timedelta
+
+import folium
+import pandas as pd
+import requests
+import streamlit as st
+import streamlit.components.v1 as components
+from geopy.exc import GeocoderServiceError, GeocoderTimedOut
+from geopy.geocoders import Nominatim
+from streamlit_calendar import calendar
+
+from whatsapp_cloud import (
+    GRAPH_API_VERSION,
+    normalize_phone,
+    send_whatsapp_template,
+    send_whatsapp_text,
+)
+
+# -----------------------------------------------------------------------------
+# CONFIGURAZIONE PAGINA
+# -----------------------------------------------------------------------------
+st.set_page_config(
+    page_title="VICE FAMILY // Agenda & Missioni",
+    page_icon="🌴",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+JSON_DB_PATH = "family_database.json"
+SQLITE_DB_PATH = "family_database.sqlite"
+GITHUB_SYNC_INTERVAL_SEC = 120  # Ogni 2 minuti
+
+REMINDER_OPTIONS = [
+    "Nessun promemoria",
+    "5 minuti prima",
+    "10 minuti prima",
+    "15 minuti prima",
+    "30 minuti prima",
+    "1 ora prima",
+    "2 ore prima",
+    "4 ore prima",
+    "8 ore prima",
+    "12 ore prima",
+    "24 ore prima",
+    "2 giorni prima",
+    "3 giorni prima",
+    "5 giorni prima",
+    "1 settimana prima",
+    "2 settimane prima",
+    "3 settimane prima",
+    "1 mese prima",
+]
+
+REMINDER_DELTAS = {
+    "Nessun promemoria": None,
+    "5 minuti prima": timedelta(minutes=5),
+    "10 minuti prima": timedelta(minutes=10),
+    "15 minuti prima": timedelta(minutes=15),
+    "30 minuti prima": timedelta(minutes=30),
+    "1 ora prima": timedelta(hours=1),
+    "2 ore prima": timedelta(hours=2),
+    "4 ore prima": timedelta(hours=4),
+    "8 ore prima": timedelta(hours=8),
+    "12 ore prima": timedelta(hours=12),
+    "24 ore prima": timedelta(hours=24),
+    "2 giorni prima": timedelta(days=2),
+    "3 giorni prima": timedelta(days=3),
+    "5 giorni prima": timedelta(days=5),
+    "1 settimana prima": timedelta(weeks=1),
+    "2 settimane prima": timedelta(weeks=2),
+    "3 settimane prima": timedelta(weeks=3),
+    "1 mese prima": timedelta(days=30),
+}
+
+CATEGORY_STYLES = {
+    "Famiglia": {"color": "#ff2a85", "badge": "F"},
+    "Scuola / Sport": {"color": "#00f0ff", "badge": "S"},
+    "Salute": {"color": "#ff9e00", "badge": "+"},
+    "Lavoro / Commissioni": {"color": "#b84dff", "badge": "$"},
+    "Evento / Tempo Libero": {"color": "#00ff9d", "badge": "★"},
+}
+
+DB_IO_LOCK = threading.Lock()
+
+
+# -----------------------------------------------------------------------------
+# CONFIGURAZIONE GITHUB & SINCRONIZZAZIONE (MANUALE + BACKGROUND 2 MIN)
+# -----------------------------------------------------------------------------
+def _secret_or_env(key: str, default: str = "") -> str:
+    try:
+        if "github_sync" in st.secrets and key in st.secrets["github_sync"]:
+            return str(st.secrets["github_sync"][key] or "")
+        if key in st.secrets:
+            return str(st.secrets[key] or "")
+    except Exception:
+        pass
+    return str(os.environ.get(key, default) or "")
+
+
+def default_github_config() -> dict:
+    return {
+        "enabled": bool(_secret_or_env("token") or _secret_or_env("GITHUB_TOKEN")),
+        "auto_sync_enabled": True,
+        "token": _secret_or_env("token") or _secret_or_env("GITHUB_TOKEN"),
+        "owner": _secret_or_env("owner") or _secret_or_env("GITHUB_OWNER"),
+        "repo": _secret_or_env("repo") or _secret_or_env("GITHUB_REPO"),
+        "path": _secret_or_env("path") or _secret_or_env("GITHUB_PATH", JSON_DB_PATH) or JSON_DB_PATH,
+        "branch": _secret_or_env("branch") or _secret_or_env("GITHUB_BRANCH", "main") or "main",
+        "last_sync": "",
+        "last_sync_mode": "",
+        "last_sync_status": "",
+    }
+
+
+def push_json_to_github(gh_cfg: dict, mode: str = "manuale") -> tuple[bool, str]:
+    """Carica o aggiorna family_database.json su GitHub via Contents API."""
+    token = (gh_cfg.get("token") or "").strip()
+    owner = (gh_cfg.get("owner") or "").strip()
+    repo = (gh_cfg.get("repo") or "").strip()
+    path = (gh_cfg.get("path") or JSON_DB_PATH).strip().lstrip("/")
+    branch = (gh_cfg.get("branch") or "main").strip() or "main"
+
+    if not token or not owner or not repo:
+        return False, "Configura Token, Owner e Repo GitHub."
+
+    with DB_IO_LOCK:
+        if not os.path.exists(JSON_DB_PATH):
+            return False, f"File locale {JSON_DB_PATH} non trovato."
+        with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
+            raw_content = f.read()
+
+    api_url = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+    sha = None
+    try:
+        get_resp = requests.get(api_url, headers=headers, params={"ref": branch}, timeout=12)
+        if get_resp.status_code == 200:
+            sha = get_resp.json().get("sha")
+        elif get_resp.status_code not in (404,):
+            err = get_resp.json().get("message") if get_resp.content else f"HTTP {get_resp.status_code}"
+            return False, f"Errore lettura file su GitHub: {err}"
+    except requests.RequestException as exc:
+        return False, f"Errore di rete su GitHub (GET): {exc}"
+
+    encoded_content = base64.b64encode(raw_content.encode("utf-8")).decode("ascii")
+    payload = {
+        "message": f"Sync {path} ({mode}) - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        "content": encoded_content,
+        "branch": branch,
+    }
+    if sha:
+        payload["sha"] = sha
+
+    try:
+        put_resp = requests.put(api_url, headers=headers, json=payload, timeout=15)
+        data = put_resp.json() if put_resp.content else {}
+        if put_resp.status_code in (200, 201):
+            commit_sha = (data.get("commit") or {}).get("sha", "")[:7]
+            return True, f"Sincronizzato su GitHub ({commit_sha or 'OK'})"
+        err_msg = data.get("message") or f"HTTP {put_resp.status_code}"
+        return False, f"Errore salvataggio su GitHub: {err_msg}"
+    except requests.RequestException as exc:
+        return False, f"Errore di rete su GitHub (PUT): {exc}"
+
+
+# -----------------------------------------------------------------------------
+# PERSISTENZA JSON + SQLITE
+# -----------------------------------------------------------------------------
+def default_db() -> dict:
+    return {
+        "github_sync": default_github_config(),
+        "families": {
+            "Famiglia Rossi": {
+                "password": "vice2026",
+                "whatsapp_config": {
+                    "phone_number_id": os.environ.get("WA_PHONE_NUMBER_ID", ""),
+                    "access_token": os.environ.get("WA_ACCESS_TOKEN", ""),
+                    "api_version": GRAPH_API_VERSION,
+                    "mode": "text",
+                    "template_name": "",
+                    "language_code": "it",
+                },
+                "members": [
+                    {
+                        "name": "Mirko",
+                        "role": "Admin",
+                        "color": "#00f0ff",
+                        "icon": "M",
+                        "phone": "",
+                    },
+                    {
+                        "name": "Elena",
+                        "role": "Membro",
+                        "color": "#ff2a85",
+                        "icon": "E",
+                        "phone": "",
+                    },
+                    {
+                        "name": "Leo",
+                        "role": "Membro",
+                        "color": "#ff9e00",
+                        "icon": "L",
+                        "phone": "",
+                    },
+                ],
+                "appointments": [
+                    {
+                        "id": "MIS-1001",
+                        "title": "Visita Dentistica Leo",
+                        "category": "Salute",
+                        "date": str(date.today() + timedelta(days=1)),
+                        "start_time": "16:30",
+                        "end_time": "17:30",
+                        "location": "Piazza della Loggia, Brescia",
+                        "lat": 45.5398,
+                        "lon": 10.2191,
+                        "reminder": "1 ora prima",
+                        "assigned_to": ["Mirko", "Elena", "Leo"],
+                        "notes": "Portare tessera sanitaria e radiografia precedente.",
+                        "completed": False,
+                        "wa_last_sent": "",
+                    }
+                ],
+            }
+        }
+    }
+
+
+def sync_sqlite(data: dict) -> None:
+    conn = sqlite3.connect(SQLITE_DB_PATH)
+    cur = conn.cursor()
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS families (
+            family_name TEXT PRIMARY KEY,
+            password TEXT NOT NULL,
+            members_json TEXT NOT NULL
+        )
+        """
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS appointments (
+            id TEXT PRIMARY KEY,
+            family_name TEXT NOT NULL,
+            title TEXT NOT NULL,
+            category TEXT,
+            date TEXT,
+            start_time TEXT,
+            end_time TEXT,
+            location TEXT,
+            lat REAL,
+            lon REAL,
+            reminder TEXT,
+            assigned_json TEXT,
+            notes TEXT,
+            completed INTEGER
+        )
+        """
+    )
+    cur.execute("DELETE FROM families")
+    cur.execute("DELETE FROM appointments")
+    for fam_name, fam_data in data.get("families", {}).items():
+        cur.execute(
+            "INSERT INTO families (family_name, password, members_json) VALUES (?, ?, ?)",
+            (
+                fam_name,
+                fam_data.get("password", ""),
+                json.dumps(fam_data.get("members", []), ensure_ascii=False),
+            ),
+        )
+        for app_item in fam_data.get("appointments", []):
+            cur.execute(
+                """
+                INSERT INTO appointments
+                (id, family_name, title, category, date, start_time, end_time, location, lat, lon, reminder, assigned_json, notes, completed)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    app_item.get("id"),
+                    fam_name,
+                    app_item.get("title"),
+                    app_item.get("category"),
+                    app_item.get("date"),
+                    app_item.get("start_time"),
+                    app_item.get("end_time"),
+                    app_item.get("location"),
+                    app_item.get("lat"),
+                    app_item.get("lon"),
+                    app_item.get("reminder"),
+                    json.dumps(app_item.get("assigned_to", []), ensure_ascii=False),
+                    app_item.get("notes", ""),
+                    1 if app_item.get("completed") else 0,
+                ),
+            )
+    conn.commit()
+    conn.close()
+
+
+def _normalize_db_structure(data: dict) -> dict:
+    base_gh = default_github_config()
+    gh_saved = data.get("github_sync") or {}
+    merged_gh = {**base_gh, **{k: v for k, v in gh_saved.items() if v is not None}}
+    if not merged_gh.get("token") and base_gh.get("token"):
+        merged_gh["token"] = base_gh["token"]
+    if not merged_gh.get("owner") and base_gh.get("owner"):
+        merged_gh["owner"] = base_gh["owner"]
+    if not merged_gh.get("repo") and base_gh.get("repo"):
+        merged_gh["repo"] = base_gh["repo"]
+    data["github_sync"] = merged_gh
+
+    for _, fam in data.get("families", {}).items():
+        fam.setdefault(
+            "whatsapp_config",
+            {
+                "phone_number_id": os.environ.get("WA_PHONE_NUMBER_ID", ""),
+                "access_token": os.environ.get("WA_ACCESS_TOKEN", ""),
+                "api_version": GRAPH_API_VERSION,
+                "mode": "text",
+                "template_name": "",
+                "language_code": "it",
+            },
+        )
+        for m in fam.get("members", []):
+            m.setdefault("phone", "")
+        for ap in fam.get("appointments", []):
+            ap.setdefault("wa_last_sent", "")
+    return data
+
+
+def load_db() -> dict:
+    with DB_IO_LOCK:
+        if not os.path.exists(JSON_DB_PATH):
+            data = default_db()
+            with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            sync_sqlite(data)
+            return data
+        with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    return _normalize_db_structure(data)
+
+
+def save_db(data: dict) -> None:
+    _normalize_db_structure(data)
+    with DB_IO_LOCK:
+        with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        sync_sqlite(data)
+
+
+def record_github_sync_result(mode: str, ok: bool, detail: str) -> str:
+    stamp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    with DB_IO_LOCK:
+        try:
+            with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
+                disk_data = json.load(f)
+        except Exception:
+            disk_data = {}
+        gh = disk_data.setdefault("github_sync", default_github_config())
+        gh["last_sync"] = stamp
+        gh["last_sync_mode"] = mode
+        gh["last_sync_status"] = ("OK — " if ok else "ERRORE — ") + detail
+        try:
+            with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
+                json.dump(disk_data, f, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
+
+    if "db" in st.session_state and isinstance(st.session_state.db, dict):
+        st.session_state.db.setdefault("github_sync", {}).update(
+            {
+                "last_sync": stamp,
+                "last_sync_mode": mode,
+                "last_sync_status": ("OK — " if ok else "ERRORE — ") + detail,
+            }
+        )
+    return stamp
+
+
+# -----------------------------------------------------------------------------
+# THREAD IN BACKGROUND OGNI 2 MINUTI (120 SECONDI)
+# -----------------------------------------------------------------------------
+@st.cache_resource
+def _start_background_github_sync_worker() -> dict:
+    state = {
+        "started_at": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+        "last_run_epoch": pytime.monotonic(),
+    }
+
+    def _worker_loop():
+        while True:
+            pytime.sleep(GITHUB_SYNC_INTERVAL_SEC)
+            try:
+                with DB_IO_LOCK:
+                    if not os.path.exists(JSON_DB_PATH):
+                        continue
+                    with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
+                        current_data = json.load(f)
+                gh_cfg = current_data.get("github_sync") or {}
+                if gh_cfg.get("enabled") and gh_cfg.get("auto_sync_enabled", True):
+                    ok, info = push_json_to_github(gh_cfg, mode="automatica (2 min)")
+                    record_github_sync_result("automatica (2 min)", ok, info)
+            except Exception:
+                continue
+
+    t = threading.Thread(target=_worker_loop, name="vice-family-gh-sync-2m", daemon=True)
+    t.start()
+    return state
+
+
+_start_background_github_sync_worker()
+
+
+# -----------------------------------------------------------------------------
+# GEOCODIFICA LUOGO (GRATUITA CON NOMINATIM, NESSUNA API KEY RICHIESTA)
+# -----------------------------------------------------------------------------
+@st.cache_data(show_spinner=False, ttl=3600)
+def geocode_address(address: str):
+    if not address or not address.strip():
+        return None, None
+    try:
+        geolocator = Nominatim(user_agent=f"vice_family_agenda_{uuid.uuid4().hex[:8]}")
+        loc = geolocator.geocode(address.strip(), timeout=8)
+        if loc:
+            return float(loc.latitude), float(loc.longitude)
+    except (GeocoderTimedOut, GeocoderServiceError, Exception):
+        pass
+    return None, None
+
+
+# -----------------------------------------------------------------------------
+# CSS STILE GTA VI / VICE CITY HUD + CALENDARIO
+# -----------------------------------------------------------------------------
+def inject_gta_vi_css() -> None:
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;800;900&family=Oswald:wght@600;700&display=swap');
+
+        :root {
+            --vice-bg: #080510;
+            --vice-card: #120b24;
+            --vice-pink: #ff2a85;
+            --vice-cyan: #00f0ff;
+            --vice-gold: #ff9e00;
+            --vice-text: #f8f7ff;
+        }
+
+        .stApp {
+            background:
+                radial-gradient(circle at 12% 15%, rgba(255, 42, 133, 0.22), transparent 38%),
+                radial-gradient(circle at 88% 18%, rgba(0, 240, 255, 0.18), transparent 40%),
+                radial-gradient(circle at 50% 95%, rgba(255, 158, 0, 0.16), transparent 45%),
+                linear-gradient(160deg, #07040e 0%, #110922 52%, #090613 100%);
+            color: var(--vice-text);
+            font-family: 'Montserrat', sans-serif;
+        }
+
+        section[data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #0d071c 0%, #160c2e 100%);
+            border-right: 2px solid rgba(255, 42, 133, 0.55);
+        }
+
+        h1, h2, h3, .vice-title {
+            font-family: 'Oswald', sans-serif !important;
+            text-transform: uppercase;
+            letter-spacing: 1.5px;
+        }
+
+        .vice-hero {
+            background: linear-gradient(135deg, rgba(255, 42, 133, 0.16), rgba(0, 240, 255, 0.10));
+            border: 1px solid rgba(255, 42, 133, 0.65);
+            box-shadow: 0 0 28px rgba(255, 42, 133, 0.28), inset 0 0 20px rgba(0, 240, 255, 0.10);
+            border-radius: 14px;
+            padding: 24px 28px;
+            margin-bottom: 18px;
+        }
+
+        .vice-hero-title {
+            font-family: 'Oswald', sans-serif;
+            font-size: 2.5rem;
+            font-weight: 700;
+            line-height: 1.05;
+            background: linear-gradient(90deg, #ff2a85 0%, #ff9e00 50%, #00f0ff 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin: 0;
+        }
+
+        .vice-hero-sub {
+            color: #d6ccf5;
+            font-size: 0.96rem;
+            margin-top: 6px;
+        }
+
+        .mission-card {
+            background: linear-gradient(145deg, rgba(19, 12, 38, 0.96), rgba(11, 7, 24, 0.98));
+            border-left: 5px solid #ff2a85;
+            border-top: 1px solid rgba(0, 240, 255, 0.35);
+            border-right: 1px solid rgba(255, 42, 133, 0.30);
+            border-bottom: 1px solid rgba(255, 158, 0, 0.30);
+            border-radius: 10px;
+            padding: 15px 18px;
+            margin-bottom: 12px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+        }
+
+        .mission-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 6px;
+        }
+
+        .mission-title {
+            font-family: 'Oswald', sans-serif;
+            font-size: 1.28rem;
+            color: #ffffff;
+            letter-spacing: 0.8px;
+            text-transform: uppercase;
+        }
+
+        .mission-badge {
+            padding: 3px 10px;
+            border-radius: 4px;
+            font-size: 0.74rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        .hud-pill {
+            display: inline-block;
+            background: rgba(0, 240, 255, 0.12);
+            border: 1px solid rgba(0, 240, 255, 0.5);
+            color: #00f0ff;
+            padding: 2px 9px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            margin-right: 6px;
+            margin-top: 4px;
+        }
+
+        .reminder-alert {
+            background: linear-gradient(90deg, rgba(255, 158, 0, 0.22), rgba(255, 42, 133, 0.22));
+            border: 1px solid #ff9e00;
+            border-radius: 10px;
+            padding: 12px 16px;
+            margin-bottom: 12px;
+            color: #fff6e5;
+        }
+
+        .sync-box {
+            background: rgba(15, 9, 31, 0.88);
+            border: 1px solid rgba(0, 240, 255, 0.4);
+            border-radius: 10px;
+            padding: 12px 16px;
+            margin-top: 8px;
+        }
+
+        .fc .fc-event {
+            white-space: normal !important;
+            overflow: visible !important;
+            height: auto !important;
+            line-height: 1.25 !important;
+            padding: 3px 5px !important;
+            border-radius: 5px !important;
+            font-size: 0.78rem !important;
+            font-weight: 700 !important;
+        }
+        .fc .fc-event-title,
+        .fc .fc-event-time {
+            white-space: normal !important;
+            overflow-wrap: anywhere !important;
+        }
+
+        div.stButton > button {
+            background: linear-gradient(90deg, #ff2a85 0%, #ff7b00 100%);
+            color: #ffffff;
+            font-family: 'Oswald', sans-serif;
+            font-size: 1rem;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            border: none;
+            border-radius: 8px;
+            padding: 0.5rem 1.15rem;
+            box-shadow: 0 0 16px rgba(255, 42, 133, 0.45);
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+inject_gta_vi_css()
+
+# -----------------------------------------------------------------------------
+# STATO SESSIONE
+# -----------------------------------------------------------------------------
+if "db" not in st.session_state:
+    st.session_state.db = load_db()
+if "authenticated_family" not in st.session_state:
+    st.session_state.authenticated_family = None
+if "active_user" not in st.session_state:
+    st.session_state.active_user = "Tutti"
+if "selected_calendar_date" not in st.session_state:
+    st.session_state.selected_calendar_date = str(date.today())
+
+db = st.session_state.db
+families_dict = db.get("families", {})
+
+
+# -----------------------------------------------------------------------------
+# HELPER PROMEMORIA, WHATSAPP & CARD APPUNTAMENTO
+# -----------------------------------------------------------------------------
+def get_active_reminders(appointments: list, user_filter: str) -> list:
+    now = datetime.now()
+    triggered = []
+    for ap in appointments:
+        if ap.get("completed"):
+            continue
+        if user_filter != "Tutti" and user_filter not in ap.get("assigned_to", []):
+            continue
+        rem_label = ap.get("reminder", "Nessun promemoria")
+        delta = REMINDER_DELTAS.get(rem_label)
+        if not delta:
+            continue
+        try:
+            start_dt = datetime.strptime(f"{ap['date']} {ap['start_time']}", "%Y-%m-%d %H:%M")
+            trigger_dt = start_dt - delta
+            if trigger_dt <= now <= start_dt + timedelta(minutes=30):
+                triggered.append((ap, start_dt))
+        except Exception:
+            continue
+    return triggered
+
+
+def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, bool, str]]:
+    """Invia la notifica WhatsApp Cloud API ai membri assegnati che hanno un numero."""
+    wa_cfg = family_obj.get("whatsapp_config", {})
+    phone_number_id = wa_cfg.get("phone_number_id", "") or os.environ.get("WA_PHONE_NUMBER_ID", "")
+    access_token = wa_cfg.get("access_token", "") or os.environ.get("WA_ACCESS_TOKEN", "")
+    api_version = wa_cfg.get("api_version", GRAPH_API_VERSION)
+    mode = wa_cfg.get("mode", "text")
+    template_name = wa_cfg.get("template_name", "")
+    lang_code = wa_cfg.get("language_code", "it")
+
+    try:
+        date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
+    except Exception:
+        date_it = ap.get("date", "")
+
+    members_by_name = {m["name"]: m for m in family_obj.get("members", [])}
+    results = []
+
+    for member_name in ap.get("assigned_to", []):
+        m_info = members_by_name.get(member_name, {})
+        raw_phone = m_info.get("phone", "")
+        if not normalize_phone(raw_phone):
+            results.append((member_name, False, "Numero telefono non impostato"))
+            continue
+
+        if mode == "template":
+            params = [
+                member_name,
+                ap.get("title", ""),
+                f"{date_it} {ap.get('start_time', '')}-{ap.get('end_time', '')}",
+                ap.get("location", ""),
+                ap.get("reminder", ""),
+            ]
+            ok, info = send_whatsapp_template(
+                phone_number_id=phone_number_id,
+                access_token=access_token,
+                to_phone=raw_phone,
+                template_name=template_name,
+                language_code=lang_code,
+                body_parameters=params,
+                api_version=api_version,
+            )
+        else:
+            msg = (
+                f"🌴 *VICE FAMILY MISSIONE*\n"
+                f"Ciao {member_name}, appuntamento assegnato:\n"
+                f"• *Evento:* {ap.get('title')}\n"
+                f"• *Data:* {date_it}\n"
+                f"• *Orario:* {ap.get('start_time')} - {ap.get('end_time')}\n"
+                f"• *Luogo:* {ap.get('location')}\n"
+                f"• *Promemoria:* {ap.get('reminder')}\n"
+                f"• *Note:* {ap.get('notes') or 'Nessuna'}"
+            )
+            ok, info = send_whatsapp_text(
+                phone_number_id=phone_number_id,
+                access_token=access_token,
+                to_phone=raw_phone,
+                body_text=msg,
+                api_version=api_version,
+            )
+
+        results.append((member_name, ok, info))
+
+    if any(r[1] for r in results):
+        ap["wa_last_sent"] = datetime.now().strftime("%d/%m/%Y %H:%M")
+
+    return results
+
+
+def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix: str = ""):
+    cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85", "badge": "M"})
+    accent = "#6b7280" if ap.get("completed") else cat_info["color"]
+    try:
+        date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
+    except Exception:
+        date_it = ap.get("date", "")
+    status_label = "COMPLETATA" if ap.get("completed") else ap.get("category", "MISSIONE").upper()
+    wa_tag = (
+        f'<span class="hud-pill" style="border-color:#00ff9d; color:#00ff9d;">📲 WA: {ap["wa_last_sent"]}</span>'
+        if ap.get("wa_last_sent")
+        else ""
+    )
+    assigned_str = ", ".join(ap.get("assigned_to", []))
+    notes_text = ap.get("notes") or "Nessuna nota."
+    opacity_val = "0.68" if ap.get("completed") else "1.0"
+
+    card_html = (
+        f'<div class="mission-card" style="border-left-color: {accent}; opacity: {opacity_val};">'
+        f'<div class="mission-header">'
+        f'<div class="mission-title">[{cat_info["badge"]}] {ap["title"]}</div>'
+        f'<span class="mission-badge" style="background:{accent}22; color:{accent}; border:1px solid {accent};">{status_label}</span>'
+        f'</div>'
+        f'<div style="color:#e5defa; font-size:0.92rem; margin-bottom:6px;">'
+        f'📅 <strong>{date_it}</strong> &nbsp;|&nbsp; '
+        f'⏰ <strong>{ap["start_time"]} - {ap["end_time"]}</strong> &nbsp;|&nbsp; '
+        f'📍 <strong>{ap["location"]}</strong>'
+        f'</div>'
+        f'<div>'
+        f'<span class="hud-pill">🔔 {ap["reminder"]}</span>'
+        f'<span class="hud-pill" style="border-color:#ff2a85; color:#ff85b8;">👥 {assigned_str}</span>'
+        f'{wa_tag}'
+        f'</div>'
+        f'<div style="margin-top:8px; color:#c8bee6; font-size:0.88rem;">📝 <em>{notes_text}</em></div>'
+        f'</div>'
+    )
+    st.markdown(card_html, unsafe_allow_html=True)
+
+    b1, b2, b3, _ = st.columns([1.3, 1.4, 1, 2.3])
+    with b1:
+        toggle_lbl = "↩️ Riapri Missione" if ap.get("completed") else "✅ Completa"
+        if st.button(toggle_lbl, key=f"{key_prefix}_toggle_{ap['id']}"):
+            ap["completed"] = not ap.get("completed")
+            save_db(db_ref)
+            st.rerun()
+    with b2:
+        if st.button("📲 Notifica WhatsApp", key=f"{key_prefix}_wa_{ap['id']}"):
+            res = notify_appointment_whatsapp(ap, family_obj)
+            save_db(db_ref)
+            for m_name, ok, detail in res:
+                if ok:
+                    st.success(f"{m_name}: {detail}")
+                else:
+                    st.warning(f"{m_name}: {detail}")
+    with b3:
+        if st.button("🗑️ Elimina", key=f"{key_prefix}_del_{ap['id']}"):
+            family_obj["appointments"] = [
+                item for item in family_obj["appointments"] if item["id"] != ap["id"]
+            ]
+            save_db(db_ref)
+            st.rerun()
+
+
+# =============================================================================
+# 1. HOME / LANDING PAGE (SCELTA FAMIGLIA + PASSWORD)
+# =============================================================================
+if not st.session_state.authenticated_family:
+    st.markdown(
+        """
+        <div class="vice-hero" style="max-width: 760px; margin: 24px auto 20px auto; text-align: center;">
+            <div style="color:#00f0ff; font-weight:800; letter-spacing:2px; font-size:0.82rem;">
+                VICE CITY FAMILY NETWORK // HUD v6.0
+            </div>
+            <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
+            <p class="vice-hero-sub">
+                Seleziona la tua famiglia, inserisci il codice di accesso e gestisci appuntamenti, promemoria, calendario, mappa e WhatsApp Cloud API.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    _, center_col, _ = st.columns([1, 1.4, 1])
+    with center_col:
+        family_names = list(families_dict.keys())
+        selected_family = st.selectbox(
+            "🏠 Seleziona la Famiglia da visualizzare",
+            options=family_names,
+            index=0,
+        )
+
+        members_list = [m["name"] for m in families_dict[selected_family].get("members", [])]
+        viewer_options = ["Tutti"] + members_list
+        selected_viewer = st.selectbox(
+            "👤 Chi sta accedendo? (Filtro promemoria e missioni)",
+            options=viewer_options,
+            index=0,
+        )
+
+        password_input = st.text_input(
+            "🔐 Password Famiglia",
+            type="password",
+            placeholder="Inserisci la password (es. vice2026)",
+        )
+
+        if st.button("🌴 ENTRA NEL QUARTIER GENERALE", use_container_width=True):
+            expected_pwd = families_dict[selected_family].get("password", "")
+            if password_input == expected_pwd:
+                st.session_state.authenticated_family = selected_family
+                st.session_state.active_user = selected_viewer
+                st.rerun()
+            else:
+                st.error("Accesso negato: password non corretta per questa famiglia.")
+
+        with st.expander("➕ Crea una nuova Famiglia"):
+            new_fam_name = st.text_input("Nome nuova famiglia", placeholder="Es. Famiglia Verdi")
+            new_fam_pwd = st.text_input("Password iniziale", type="password", key="new_fam_pwd")
+            first_member = st.text_input("Primo membro (Admin)", placeholder="Es. Luca")
+            first_phone = st.text_input("Telefono WhatsApp (es. 393331234567)", placeholder="393331234567")
+            if st.button("Crea Famiglia", use_container_width=True):
+                if not new_fam_name.strip() or not new_fam_pwd.strip() or not first_member.strip():
+                    st.warning("Compila nome famiglia, password e primo membro.")
+                elif new_fam_name.strip() in families_dict:
+                    st.warning("Esiste già una famiglia con questo nome.")
+                else:
+                    families_dict[new_fam_name.strip()] = {
+                        "password": new_fam_pwd.strip(),
+                        "whatsapp_config": {
+                            "phone_number_id": os.environ.get("WA_PHONE_NUMBER_ID", ""),
+                            "access_token": os.environ.get("WA_ACCESS_TOKEN", ""),
+                            "api_version": GRAPH_API_VERSION,
+                            "mode": "text",
+                            "template_name": "",
+                            "language_code": "it",
+                        },
+                        "members": [
+                            {
+                                "name": first_member.strip(),
+                                "role": "Admin",
+                                "color": "#00f0ff",
+                                "icon": first_member.strip()[0].upper(),
+                                "phone": first_phone.strip(),
+                            }
+                        ],
+                        "appointments": [],
+                    }
+                    save_db(db)
+                    st.success(f"Famiglia '{new_fam_name.strip()}' creata! Ora puoi selezionarla qui sopra.")
+                    st.rerun()
+
+    st.stop()
+
+
+# =============================================================================
+# AREA OPERATIVA POST-ACCESSO
+# =============================================================================
+current_family_name = st.session_state.authenticated_family
+family_obj = families_dict[current_family_name]
+members = family_obj.get("members", [])
+member_names = [m["name"] for m in members]
+appointments = family_obj.get("appointments", [])
+
+with st.sidebar:
+    st.markdown(
+        f"""
+        <div style="padding: 10px 4px 14px 4px; border-bottom: 1px solid rgba(0,240,255,0.3);">
+            <div style="color:#ff2a85; font-weight:900; font-size:0.78rem; letter-spacing:1.5px;">QUARTIER GENERALE ATTIVO</div>
+            <div style="font-family:'Oswald',sans-serif; font-size:1.55rem; color:#fff;">{current_family_name}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.session_state.active_user = st.selectbox(
+        "👤 Visualizza per utente",
+        options=["Tutti"] + member_names,
+        index=(["Tutti"] + member_names).index(st.session_state.active_user)
+        if st.session_state.active_user in (["Tutti"] + member_names)
+        else 0,
+    )
+
+    nav_page = st.radio(
+        "📡 Modalità HUD",
+        options=[
+            "📅 Calendario Mensile",
+            "🗺️ Mappa Missioni & Lista",
+            "➕ Nuova Missione / Appuntamento",
+            "⚙️ Impostazioni Famiglia & Password",
+        ],
+    )
+
+    gh_sidebar = db.get("github_sync", {})
+    if gh_sidebar.get("last_sync"):
+        st.caption(f"☁️ Ultimo sync GitHub:\n{gh_sidebar['last_sync']} ({gh_sidebar.get('last_sync_mode', '')})")
+
+    st.markdown("---")
+    if st.button("🚪 Cambia Famiglia / Esci", use_container_width=True):
+        st.session_state.authenticated_family = None
+        st.rerun()
+
+# Header principale
+st.markdown(
+    f"""
+    <div class="vice-hero">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <div>
+                <div style="color:#00f0ff; font-weight:800; font-size:0.8rem; letter-spacing:2px;">
+                    VICE FAMILY HUD // {current_family_name.upper()}
+                </div>
+                <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
+            </div>
+            <div style="text-align:right;">
+                <span class="hud-pill">👤 Utente: {st.session_state.active_user}</span>
+                <span class="hud-pill">📌 Missioni: {len(appointments)}</span>
+            </div>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# Banner promemoria attivi
+active_reminders = get_active_reminders(appointments, st.session_state.active_user)
+if active_reminders:
+    for ap, start_dt in active_reminders:
+        st.markdown(
+            f"""
+            <div class="reminder-alert">
+                🔔 <strong>PROMEMORIA MISSIONE ({ap['reminder'].upper()}):</strong>
+                <b>{ap['title']}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{ap['start_time']}</b>
+                presso <b>{ap['location']}</b> (Per: {', '.join(ap.get('assigned_to', []))})
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+filtered_appointments = [
+    ap
+    for ap in appointments
+    if st.session_state.active_user == "Tutti"
+    or st.session_state.active_user in ap.get("assigned_to", [])
+]
+filtered_appointments.sort(key=lambda x: (x.get("date", ""), x.get("start_time", "")))
+
+
+# =============================================================================
+# PAGINA 0: CALENDARIO MENSILE INTERATTIVO
+# =============================================================================
+if nav_page == "📅 Calendario Mensile":
+    st.subheader("📅 Calendario Mensile Interattivo")
+
+    cal_events = []
+    for ap in filtered_appointments:
+        cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85", "badge": "M"})
+        ev_color = "#525266" if ap.get("completed") else cat_info["color"]
+        cal_events.append(
+            {
+                "id": ap["id"],
+                "title": f"{ap['start_time']} {ap['title']} ({', '.join(ap.get('assigned_to', []))})",
+                "start": f"{ap['date']}T{ap['start_time']}:00",
+                "end": f"{ap['date']}T{ap['end_time']}:00",
+                "backgroundColor": ev_color,
+                "borderColor": ev_color,
+                "textColor": "#080510" if ev_color in ["#00f0ff", "#ff9e00", "#00ff9d"] else "#ffffff",
+            }
+        )
+
+    calendar_options = {
+        "locale": "it",
+        "initialView": "dayGridMonth",
+        "firstDay": 1,
+        "headerToolbar": {
+            "left": "prev,next today",
+            "center": "title",
+            "right": "dayGridMonth,listWeek",
+        },
+        "buttonText": {
+            "today": "Oggi",
+            "month": "Mese",
+            "list": "Lista Settimana",
+        },
+        "selectable": True,
+        "dayMaxEvents": False,
+    }
+
+    cal_state = calendar(
+        events=cal_events,
+        options=calendar_options,
+        key="vice_monthly_calendar",
+    )
+
+    if isinstance(cal_state, dict):
+        if cal_state.get("eventClick"):
+            clicked_ev = cal_state["eventClick"].get("event", {})
+            ev_id = clicked_ev.get("id")
+            match = next((x for x in filtered_appointments if x["id"] == ev_id), None)
+            if match:
+                st.session_state.selected_calendar_date = match["date"]
+        elif cal_state.get("dateClick"):
+            raw_date = cal_state["dateClick"].get("date", "")
+            if raw_date:
+                st.session_state.selected_calendar_date = raw_date[:10]
+
+    st.markdown("---")
+    c_sel1, c_sel2 = st.columns([1.5, 2.5])
+    with c_sel1:
+        try:
+            default_d = datetime.strptime(st.session_state.selected_calendar_date, "%Y-%m-%d").date()
+        except Exception:
+            default_d = date.today()
+        chosen_day = st.date_input("📌 Giorno selezionato", value=default_d, format="DD/MM/YYYY")
+        st.session_state.selected_calendar_date = str(chosen_day)
+
+    day_str = st.session_state.selected_calendar_date
+    day_items = [ap for ap in filtered_appointments if ap.get("date") == day_str]
+
+    with c_sel2:
+        st.markdown(
+            f"### Missioni del {datetime.strptime(day_str, '%Y-%m-%d').strftime('%d/%m/%Y')} ({len(day_items)})"
+        )
+
+    if not day_items:
+        st.info("Nessun appuntamento programmato per questo giorno.")
+    else:
+        for ap in day_items:
+            render_appointment_card(ap, family_obj, db, key_prefix="cal")
+
+
+# =============================================================================
+# PAGINA 1: MAPPA MISSIONI GTA + LISTA APPUNTAMENTI
+# =============================================================================
+elif nav_page == "🗺️ Mappa Missioni & Lista":
+    col_filter1, col_filter2 = st.columns([2, 1])
+    with col_filter1:
+        show_completed = st.checkbox("Mostra anche le missioni completate", value=True)
+    with col_filter2:
+        view_mode = st.radio(
+            "Layout",
+            options=["Mappa + Lista", "Solo Mappa GTA", "Solo Lista"],
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+
+    visible_appointments = [
+        ap for ap in filtered_appointments if show_completed or not ap.get("completed")
+    ]
+
+    if view_mode in ["Mappa + Lista", "Solo Mappa GTA"]:
+        st.subheader("🗺️ Radar & Mappa Missioni")
+
+        geo_items = [
+            ap for ap in visible_appointments if ap.get("lat") is not None and ap.get("lon") is not None
+        ]
+        non_geo_items = [
+            ap for ap in visible_appointments if ap.get("lat") is None or ap.get("lon") is None
+        ]
+
+        if non_geo_items:
+            with st.expander(f"⚠️ {len(non_geo_items)} appuntamenti senza coordinate GPS sulla mappa (clicca per localizzare)"):
+                for item in non_geo_items:
+                    col_a, col_b = st.columns([3, 1])
+                    col_a.write(f"**{item['title']}** — {item.get('location', 'Luogo assente')}")
+                    if col_b.button("📍 Trova su Mappa", key=f"geo_fix_{item['id']}"):
+                        lat_f, lon_f = geocode_address(item.get("location", ""))
+                        if lat_f is not None and lon_f is not None:
+                            item["lat"] = lat_f
+                            item["lon"] = lon_f
+                            save_db(db)
+                            st.success("Coordinate trovate!")
+                            st.rerun()
+                        else:
+                            st.warning("Indirizzo non trovato: modifica la missione o inserisci coordinate manuali.")
+
+        if geo_items:
+            avg_lat = sum(float(ap["lat"]) for ap in geo_items) / len(geo_items)
+            avg_lon = sum(float(ap["lon"]) for ap in geo_items) / len(geo_items)
+        else:
+            avg_lat, avg_lon = 45.5398, 10.2191
+
+        gta_map = folium.Map(
+            location=[avg_lat, avg_lon],
+            zoom_start=13 if geo_items else 7,
+            tiles=None,
+        )
+
+        folium.TileLayer(
+            tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+            attr="Tiles &copy; Esri &mdash; Source: Esri, HERE, Garmin, USGS, Intermap, INCREMENT P, NRCAN, Esri Japan, METI, Esri China (Hong Kong), Esri (Thailand), TomTom",
+            name="Esri Street",
+            overlay=False,
+            control=False,
+        ).add_to(gta_map)
+
+        for ap in geo_items:
+            cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85", "badge": "M"})
+            marker_color = "#555566" if ap.get("completed") else cat_info["color"]
+            badge_char = "✓" if ap.get("completed") else cat_info["badge"]
+            try:
+                date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
+            except Exception:
+                date_it = ap.get("date", "")
+
+            popup_html = f"""
+            <div style="font-family: Arial, sans-serif; background:#120b24; color:#ffffff;
+                        border:2px solid {marker_color}; border-radius:8px; padding:10px; min-width:230px;">
+                <div style="color:{marker_color}; font-weight:800; font-size:11px; text-transform:uppercase;">
+                    MISSIONE // {ap.get('category', 'Famiglia')}
+                </div>
+                <div style="font-size:15px; font-weight:800; margin:3px 0 6px 0;">{ap['title']}</div>
+                <div style="font-size:12px; color:#d6ccf5;">
+                    📅 <b>{date_it}</b> | ⏰ <b>{ap['start_time']} - {ap['end_time']}</b><br>
+                    📍 {ap['location']}<br>
+                    🔔 Promemoria: <b>{ap['reminder']}</b><br>
+                    👥 Per: <b>{', '.join(ap.get('assigned_to', []))}</b>
+                </div>
+                <div style="margin-top:6px; padding-top:6px; border-top:1px solid #332659; font-size:11px; color:#ffdf9e;">
+                    📝 {ap.get('notes') or 'Nessuna nota aggiuntiva'}
+                </div>
+            </div>
+            """
+
+            icon_html = f"""
+            <div style="
+                width: 34px; height: 34px;
+                background: #090514;
+                border: 3px solid {marker_color};
+                box-shadow: 0 0 14px {marker_color};
+                border-radius: 50%;
+                color: {marker_color};
+                font-weight: 900;
+                font-size: 15px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-family: Oswald, sans-serif;">
+                {badge_char}
+            </div>
+            """
+
+            folium.Marker(
+                location=[float(ap["lat"]), float(ap["lon"])],
+                popup=folium.Popup(popup_html, max_width=300),
+                tooltip=f"{ap['title']} ({date_it} {ap['start_time']})",
+                icon=folium.DivIcon(html=icon_html),
+            ).add_to(gta_map)
+
+        map_html = gta_map.get_root().render()
+        dark_gta_wrapper = f"""
+        <style>
+            html, body {{
+                margin: 0;
+                padding: 0;
+                width: 100%;
+                height: 100%;
+                background: #080510;
+                overflow: hidden;
+                border-radius: 12px;
+            }}
+            .leaflet-tile-pane {{
+                filter: invert(92%) hue-rotate(180deg) brightness(95%) contrast(110%);
+            }}
+            .leaflet-container {{
+                background: #080510 !important;
+                border: 2px solid #ff2a85;
+                border-radius: 12px;
+                box-sizing: border-box;
+            }}
+        </style>
+        {map_html}
+        """
+        components.html(dark_gta_wrapper, height=450, scrolling=False)
+
+    if view_mode in ["Mappa + Lista", "Solo Lista"]:
+        st.subheader("📋 Registro Missioni della Famiglia")
+        if not visible_appointments:
+            st.info("Nessun appuntamento trovato per questo filtro.")
+        else:
+            for ap in visible_appointments:
+                render_appointment_card(ap, family_obj, db, key_prefix="list")
+
+
+# =============================================================================
+# PAGINA 2: AGGIUNGI NUOVO APPUNTAMENTO / MISSIONE
+# =============================================================================
+elif nav_page == "➕ Nuova Missione / Appuntamento":
+    st.subheader("➕ Crea Nuova Missione Familiare")
+
+    with st.form("new_mission_form", clear_on_submit=True):
+        c1, c2 = st.columns([2, 1])
+        with c1:
+            title = st.text_input("🎯 Titolo Appuntamento / Missione *", placeholder="Es. Allenamento Calcio / Cena dai Nonni")
+        with c2:
+            category = st.selectbox("🏷️ Categoria Icona Mappa", options=list(CATEGORY_STYLES.keys()))
+
+        d1, d2, d3 = st.columns(3)
+        with d1:
+            ap_date = st.date_input("📅 Data", value=date.today(), format="DD/MM/YYYY")
+        with d2:
+            start_t = st.time_input("⏰ Orario Inizio", value=time(17, 0))
+        with d3:
+            end_t = st.time_input("🏁 Orario Fine", value=time(18, 0))
+
+        l1, l2 = st.columns([2, 1])
+        with l1:
+            location = st.text_input(
+                "📍 Luogo (Indirizzo o Città per il marker sulla mappa)",
+                placeholder="Es. Via Roma 10, Brescia",
+            )
+        with l2:
+            reminder = st.selectbox(
+                "🔔 Promemoria",
+                options=REMINDER_OPTIONS,
+                index=5,
+            )
+
+        assigned_to = st.multiselect(
+            "👥 A quali membri della famiglia deve comparire ed essere ricordato? *",
+            options=member_names,
+            default=member_names,
+        )
+
+        notes = st.text_area(
+            "📝 Note della missione",
+            placeholder="Inserisci dettagli utili, documenti da portare, codice citofono...",
+        )
+
+        send_wa_now = st.checkbox("📲 Invia subito notifica WhatsApp Cloud API ai membri assegnati", value=False)
+
+        with st.expander("🧭 Coordinate GPS manuali (opzionale)"):
+            g1, g2 = st.columns(2)
+            manual_lat = g1.text_input("Latitudine (es. 45.5398)", value="")
+            manual_lon = g2.text_input("Longitudine (es. 10.2191)", value="")
+
+        submitted = st.form_submit_button("🚀 SALVA MISSIONE SULLA MAPPA", use_container_width=True)
+
+        if submitted:
+            if not title.strip():
+                st.error("Inserisci il titolo dell'appuntamento.")
+            elif not assigned_to:
+                st.error("Seleziona almeno un membro della famiglia a cui assegnare l'appuntamento.")
+            elif end_t < start_t:
+                st.error("L'orario di fine non può essere precedente all'orario di inizio.")
+            else:
+                lat, lon = None, None
+                if manual_lat.strip() and manual_lon.strip():
+                    try:
+                        lat = float(manual_lat.strip().replace(",", "."))
+                        lon = float(manual_lon.strip().replace(",", "."))
+                    except ValueError:
+                        st.warning("Coordinate manuali non valide, provo con la ricerca automatica dell'indirizzo.")
+
+                if lat is None and location.strip():
+                    with st.spinner("Localizzazione punto missione sul radar..."):
+                        lat, lon = geocode_address(location.strip())
+
+                new_ap = {
+                    "id": f"MIS-{uuid.uuid4().hex[:6].upper()}",
+                    "title": title.strip(),
+                    "category": category,
+                    "date": str(ap_date),
+                    "start_time": start_t.strftime("%H:%M"),
+                    "end_time": end_t.strftime("%H:%M"),
+                    "location": location.strip() or "Luogo non specificato",
+                    "lat": lat,
+                    "lon": lon,
+                    "reminder": reminder,
+                    "assigned_to": assigned_to,
+                    "notes": notes.strip(),
+                    "completed": False,
+                    "wa_last_sent": "",
+                }
+
+                if send_wa_now:
+                    wa_results = notify_appointment_whatsapp(new_ap, family_obj)
+                    for m_name, ok, detail in wa_results:
+                        if ok:
+                            st.success(f"WhatsApp {m_name}: {detail}")
+                        else:
+                            st.warning(f"WhatsApp {m_name}: {detail}")
+
+                family_obj["appointments"].append(new_ap)
+                save_db(db)
+
+                if lat is not None:
+                    st.success(f"Missione '{title}' salvata e posizionata sulla mappa!")
+                else:
+                    st.warning(
+                        f"Missione '{title}' salvata! Indirizzo non geocodificato automaticamente: potrai localizzarlo dalla mappa o inserire coordinate GPS."
+                    )
+
+
+# =============================================================================
+# PAGINA 3: PANNELLO ADMIN (PASSWORD, MEMBRI, WHATSAPP & GITHUB SYNC)
+# =============================================================================
+elif nav_page == "⚙️ Impostazioni Famiglia & Password":
+    st.subheader(f"⚙️ Pannello Admin — {current_family_name}")
+
+    tab_pwd, tab_members, tab_wa, tab_gh = st.tabs(
+        [
+            "🔐 Cambio Password Home",
+            "👥 Membri & Telefoni",
+            "📲 WhatsApp Cloud API",
+            "☁️ Sincronizza GitHub",
+        ]
+    )
+
+    with tab_pwd:
+        st.markdown("Modifica la password richiesta nella Home per accedere ai dati di questa famiglia.")
+        old_pwd = st.text_input("Password attuale", type="password")
+        new_pwd1 = st.text_input("Nuova password", type="password")
+        new_pwd2 = st.text_input("Conferma nuova password", type="password")
+
+        if st.button("Aggiorna Password Famiglia"):
+            if old_pwd != family_obj.get("password"):
+                st.error("La password attuale non è corretta.")
+            elif len(new_pwd1.strip()) < 4:
+                st.warning("Scegli una nuova password di almeno 4 caratteri.")
+            elif new_pwd1 != new_pwd2:
+                st.error("Le due nuove password non coincidono.")
+            else:
+                family_obj["password"] = new_pwd1.strip()
+                save_db(db)
+                st.success("Password aggiornata con successo!")
+
+    with tab_members:
+        st.markdown("Gestisci gli utenti registrati e i relativi numeri WhatsApp (formato internazionale senza `+`, es. `393331234567`).")
+        if members:
+            df_members = pd.DataFrame(members)[["name", "role", "phone", "color"]]
+            df_members.columns = ["Nome", "Ruolo", "Telefono WhatsApp", "Colore HUD"]
+            st.dataframe(df_members, use_container_width=True, hide_index=True)
+
+            edit_m_name = st.selectbox("Aggiorna numero di telefono per", options=member_names, key="edit_phone_sel")
+            current_m = next((m for m in members if m["name"] == edit_m_name), {})
+            updated_phone = st.text_input(
+                "Telefono WhatsApp",
+                value=current_m.get("phone", ""),
+                placeholder="393331234567",
+                key="edit_phone_val",
+            )
+            if st.button("💾 Salva Telefono Membro"):
+                current_m["phone"] = normalize_phone(updated_phone)
+                save_db(db)
+                st.success(f"Telefono aggiornato per {edit_m_name}.")
+                st.rerun()
+
+        st.markdown("---")
+        c_m1, c_m2, c_m3, c_m4 = st.columns([2, 1, 1.5, 0.8])
+        with c_m1:
+            add_name = st.text_input("Nome nuovo membro", placeholder="Es. Nonna Maria")
+        with c_m2:
+            add_role = st.selectbox("Ruolo", ["Membro", "Admin"])
+        with c_m3:
+            add_phone = st.text_input("Telefono WA", placeholder="393331234567")
+        with c_m4:
+            add_color = st.color_picker("Colore", "#00f0ff")
+
+        if st.button("➕ Aggiungi Membro alla Famiglia"):
+            if not add_name.strip():
+                st.warning("Inserisci un nome valido.")
+            elif add_name.strip() in member_names:
+                st.warning("Questo membro è già registrato.")
+            else:
+                family_obj["members"].append(
+                    {
+                        "name": add_name.strip(),
+                        "role": add_role,
+                        "color": add_color,
+                        "icon": add_name.strip()[0].upper(),
+                        "phone": normalize_phone(add_phone),
+                    }
+                )
+                save_db(db)
+                st.success(f"{add_name.strip()} aggiunto alla famiglia!")
+                st.rerun()
+
+        if len(members) > 1:
+            rem_member = st.selectbox("Rimuovi membro", options=member_names, key="rem_mem_sel")
+            if st.button("🗑️ Rimuovi Membro Selezionato"):
+                family_obj["members"] = [m for m in members if m["name"] != rem_member]
+                save_db(db)
+                st.success(f"{rem_member} rimosso.")
+                st.rerun()
+
+    with tab_wa:
+        st.markdown("Configura le credenziali **Meta WhatsApp Cloud API** per questa famiglia.")
+        wa_cfg = family_obj.get("whatsapp_config", {})
+
+        wa_phone_id = st.text_input(
+            "Phone Number ID",
+            value=wa_cfg.get("phone_number_id", ""),
+            placeholder="Es. 123456789012345",
+        )
+        wa_token = st.text_input(
+            "Access Token (System User o test token)",
+            value=wa_cfg.get("access_token", ""),
+            type="password",
+            placeholder="EAAG...",
+        )
+        c_wa1, c_wa2 = st.columns(2)
+        with c_wa1:
+            wa_mode = st.selectbox(
+                "Modalità messaggio",
+                options=["text", "template"],
+                index=0 if wa_cfg.get("mode", "text") == "text" else 1,
+                help="'text' invia testo libero (richiede finestra 24h aperta); 'template' usa un modello approvato da Meta.",
+            )
+        with c_wa2:
+            wa_version = st.text_input(
+                "Graph API Version",
+                value=wa_cfg.get("api_version", GRAPH_API_VERSION),
+            )
+
+        c_tpl1, c_tpl2 = st.columns(2)
+        with c_tpl1:
+            wa_tpl_name = st.text_input(
+                "Nome Template (se modalità = template)",
+                value=wa_cfg.get("template_name", ""),
+                placeholder="Es. promemoria_missione",
+            )
+        with c_tpl2:
+            wa_lang = st.text_input(
+                "Codice lingua Template",
+                value=wa_cfg.get("language_code", "it"),
+            )
+
+        if st.button("💾 Salva Configurazione WhatsApp Cloud API"):
+            family_obj["whatsapp_config"] = {
+                "phone_number_id": wa_phone_id.strip(),
+                "access_token": wa_token.strip(),
+                "api_version": wa_version.strip() or GRAPH_API_VERSION,
+                "mode": wa_mode,
+                "template_name": wa_tpl_name.strip(),
+                "language_code": wa_lang.strip() or "it",
+            }
+            save_db(db)
+            st.success("Configurazione WhatsApp Cloud API salvata!")
+
+    with tab_gh:
+        st.markdown("Sincronizza **`family_database.json`** su GitHub manualmente o in automatico in background **ogni 2 minuti**.")
+        gh_cfg = db.setdefault("github_sync", default_github_config())
+
+        c_g1, c_g2 = st.columns(2)
+        with c_g1:
+            gh_enabled = st.checkbox("Abilita sincronizzazione GitHub", value=bool(gh_cfg.get("enabled", False)))
+        with c_g2:
+            gh_auto = st.checkbox(
+                "Sincronizzazione automatica in background ogni 2 minuti",
+                value=bool(gh_cfg.get("auto_sync_enabled", True)),
+            )
+
+        gh_token = st.text_input(
+            "GitHub Personal Access Token",
+            value=gh_cfg.get("token", ""),
+            type="password",
+            placeholder="github_pat_...",
+        )
+
+        c_r1, c_r2 = st.columns(2)
+        with c_r1:
+            gh_owner = st.text_input("Owner (utente o organizzazione)", value=gh_cfg.get("owner", ""), placeholder="es. mirko-dev")
+        with c_r2:
+            gh_repo = st.text_input("Repository", value=gh_cfg.get("repo", ""), placeholder="es. family_home_hud")
+
+        c_p1, c_p2 = st.columns(2)
+        with c_p1:
+            gh_path = st.text_input("Percorso file nel repo", value=gh_cfg.get("path", JSON_DB_PATH))
+        with c_p2:
+            gh_branch = st.text_input("Branch", value=gh_cfg.get("branch", "main"))
+
+        btn_save_gh, btn_sync_now = st.columns([1.3, 1.4])
+        with btn_save_gh:
+            if st.button("💾 Salva Impostazioni GitHub", use_container_width=True):
+                gh_cfg.update(
+                    {
+                        "enabled": gh_enabled,
+                        "auto_sync_enabled": gh_auto,
+                        "token": gh_token.strip(),
+                        "owner": gh_owner.strip(),
+                        "repo": gh_repo.strip(),
+                        "path": gh_path.strip() or JSON_DB_PATH,
+                        "branch": gh_branch.strip() or "main",
+                    }
+                )
+                save_db(db)
+                st.success("Impostazioni GitHub salvate su family_database.json.")
+
+        with btn_sync_now:
+            sync_clicked = st.button("☁️ Sincronizza family_database.json su GitHub", use_container_width=True)
+
+        if sync_clicked:
+            gh_cfg.update(
+                {
+                    "enabled": True,
+                    "auto_sync_enabled": gh_auto,
+                    "token": gh_token.strip(),
+                    "owner": gh_owner.strip(),
+                    "repo": gh_repo.strip(),
+                    "path": gh_path.strip() or JSON_DB_PATH,
+                    "branch": gh_branch.strip() or "main",
+                }
+            )
+            save_db(db)
+            with st.spinner("Sincronizzazione di family_database.json su GitHub in corso..."):
+                ok, detail = push_json_to_github(gh_cfg, mode="manuale")
+            record_github_sync_result("manuale", ok, detail)
+            if ok:
+                st.success(f"Sincronizzazione completata: {detail}")
+            else:
+                st.error(f"Sincronizzazione non riuscita: {detail}")
+            st.rerun()
+
+        last_sync_dt = gh_cfg.get("last_sync") or "Mai eseguita"
+        last_sync_mode = gh_cfg.get("last_sync_mode") or "-"
+        last_sync_status = gh_cfg.get("last_sync_status") or "In attesa"
+
+        st.markdown(
+            f"""
+            <div class="sync-box">
+                <div style="color:#00f0ff; font-weight:800; font-size:0.85rem; text-transform:uppercase; letter-spacing:1px;">
+                    🕒 Stato Ultima Sincronizzazione
+                </div>
+                <div style="margin-top:6px; font-size:0.95rem; color:#ffffff;">
+                    <b>Data e ora:</b> {last_sync_dt} &nbsp;|&nbsp; <b>Modalità:</b> {last_sync_mode}
+                </div>
+                <div style="margin-top:4px; font-size:0.86rem; color:#d6ccf5;">
+                    <b>Esito:</b> {last_sync_status}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
