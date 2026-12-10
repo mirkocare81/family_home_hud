@@ -103,6 +103,8 @@ CSV_TEMPLATE_COLUMNS = [
     "assigned_to",
     "notes",
     "completed",
+    "is_online",
+    "meeting_link",
 ]
 
 DB_IO_LOCK = threading.Lock()
@@ -261,6 +263,16 @@ def default_db() -> dict:
                     "template_name": "",
                     "language_code": "it",
                 },
+                "meeting_links": [
+                    {
+                        "label": "Google Meet Famiglia",
+                        "url": "https://meet.google.com/new",
+                    },
+                    {
+                        "label": "Zoom Stanza Principale",
+                        "url": "https://zoom.us/j/1234567890",
+                    },
+                ],
                 "members": [
                     {
                         "name": "Mirko",
@@ -295,6 +307,8 @@ def default_db() -> dict:
                         "location": "Piazza della Loggia, Brescia",
                         "lat": 45.5398,
                         "lon": 10.2191,
+                        "is_online": False,
+                        "meeting_link": "",
                         "reminder": "1 ora prima",
                         "assigned_to": ["Mirko", "Elena", "Leo"],
                         "notes": "Portare tessera sanitaria e radiografia precedente.",
@@ -396,10 +410,23 @@ def _normalize_db_structure(data: dict) -> dict:
             "template_name": wa_saved.get("template_name") or "",
             "language_code": wa_saved.get("language_code") or "it",
         }
+        fam.setdefault("meeting_links", [])
+        clean_links = []
+        for item in fam.get("meeting_links", []):
+            if isinstance(item, dict) and str(item.get("url") or "").strip():
+                url_str = str(item.get("url")).strip()
+                lbl_str = str(item.get("label") or "").strip() or url_str
+                clean_links.append({"label": lbl_str, "url": url_str})
+            elif isinstance(item, str) and item.strip():
+                clean_links.append({"label": item.strip(), "url": item.strip()})
+        fam["meeting_links"] = clean_links
+
         for m in fam.get("members", []):
             m.setdefault("phone", "")
         for ap in fam.get("appointments", []):
             ap.setdefault("wa_last_sent", "")
+            ap.setdefault("is_online", False)
+            ap.setdefault("meeting_link", "")
     return data
 
 
@@ -507,7 +534,77 @@ def geocode_address(address: str):
 
 
 # -----------------------------------------------------------------------------
-# ESPORTAZIONE EXCEL / PDF & IMPORTAZIONE TEMPLATE CSV
+# GESTIONE LINK MEETING ONLINE VIA CSV
+# -----------------------------------------------------------------------------
+def generate_meeting_links_csv_template_bytes() -> bytes:
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=";")
+    writer.writerow(["label", "url"])
+    writer.writerow(["Google Meet Scuola", "https://meet.google.com/abc-defg-hij"])
+    writer.writerow(["Teams Riunione Lavoro", "https://teams.microsoft.com/l/meetup-join/esempio"])
+    writer.writerow(["Zoom Lezione Lingua", "https://zoom.us/j/9876543210"])
+    return buf.getvalue().encode("utf-8-sig")
+
+
+def import_meeting_links_from_csv(uploaded_file, family_obj: dict) -> tuple[int, list[str]]:
+    raw_bytes = uploaded_file.getvalue()
+    text = None
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            text = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        return 0, ["Impossibile decodificare il file CSV (usa codifica UTF-8)."]
+
+    sample = text[:2048]
+    delimiter = ";" if sample.count(";") >= sample.count(",") else ","
+    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+
+    if not reader.fieldnames:
+        return 0, ["Il file CSV è vuoto o privo di intestazioni."]
+
+    norm_headers = {h.strip().lower(): h for h in reader.fieldnames if h}
+    url_key = norm_headers.get("url") or norm_headers.get("link") or norm_headers.get("meeting_link")
+    label_key = norm_headers.get("label") or norm_headers.get("nome") or norm_headers.get("name") or norm_headers.get("titolo")
+
+    if not url_key:
+        return 0, ["Colonna obbligatoria mancante: usa 'url' oppure 'link' nel CSV."]
+
+    existing_links = family_obj.setdefault("meeting_links", [])
+    existing_urls = {str(x.get("url", "")).strip().lower() for x in existing_links}
+
+    added = 0
+    errors = []
+    for row_idx, row in enumerate(reader, start=2):
+        raw_url = str(row.get(url_key, "") or "").strip()
+        raw_label = str(row.get(label_key, "") or "").strip() if label_key else ""
+        if not raw_url and not raw_label:
+            continue
+        if not raw_url:
+            errors.append(f"Riga {row_idx}: link mancante.")
+            continue
+        if not (raw_url.startswith("http://") or raw_url.startswith("https://")):
+            errors.append(f"Riga {row_idx} ('{raw_url}'): il link deve iniziare con http:// o https://.")
+            continue
+        if raw_url.lower() in existing_urls:
+            continue
+
+        existing_links.append(
+            {
+                "label": raw_label or raw_url,
+                "url": raw_url,
+            }
+        )
+        existing_urls.add(raw_url.lower())
+        added += 1
+
+    return added, errors
+
+
+# -----------------------------------------------------------------------------
+# ESPORTAZIONE EXCEL / PDF & IMPORTAZIONE TEMPLATE CSV EVENTI
 # -----------------------------------------------------------------------------
 def _appointments_to_export_rows(appointments_list: list) -> list[dict]:
     rows = []
@@ -516,6 +613,8 @@ def _appointments_to_export_rows(appointments_list: list) -> list[dict]:
             date_it = datetime.strptime(ap.get("date", ""), "%Y-%m-%d").strftime("%d/%m/%Y")
         except Exception:
             date_it = ap.get("date", "")
+        is_online = bool(ap.get("is_online"))
+        location_display = "Meeting Online" if is_online else ap.get("location", "")
         rows.append(
             {
                 "ID": ap.get("id", ""),
@@ -524,7 +623,9 @@ def _appointments_to_export_rows(appointments_list: list) -> list[dict]:
                 "Fine": ap.get("end_time", ""),
                 "Categoria": ap.get("category", ""),
                 "Titolo": ap.get("title", ""),
-                "Luogo": ap.get("location", ""),
+                "Modalità": "Online" if is_online else "In presenza",
+                "Luogo": location_display,
+                "Link Chiamata": ap.get("meeting_link", ""),
                 "Assegnati": ", ".join(ap.get("assigned_to", [])),
                 "Promemoria": ap.get("reminder", ""),
                 "Stato": "Completata" if ap.get("completed") else "Attiva",
@@ -545,7 +646,9 @@ def build_events_excel_bytes(appointments_list: list, family_name: str) -> bytes
             "Fine",
             "Categoria",
             "Titolo",
+            "Modalità",
             "Luogo",
+            "Link Chiamata",
             "Assegnati",
             "Promemoria",
             "Stato",
@@ -605,7 +708,6 @@ def build_events_pdf_bytes(appointments_list: list, family_name: str, active_use
     pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
 
-    # Intestazione
     pdf.set_fill_color(24, 14, 48)
     pdf.rect(10, 10, 277, 18, style="F")
     pdf.set_xy(14, 13)
@@ -625,8 +727,8 @@ def build_events_pdf_bytes(appointments_list: list, family_name: str, active_use
     )
     pdf.ln(6)
 
-    headers = ["Data", "Orario", "Categoria", "Titolo", "Luogo", "Assegnati", "Promemoria", "Stato"]
-    widths = [24, 24, 34, 54, 52, 38, 31, 20]
+    headers = ["Data", "Orario", "Categoria", "Titolo", "Luogo / Link", "Assegnati", "Promemoria", "Stato"]
+    widths = [24, 24, 34, 52, 54, 38, 31, 20]
 
     def _draw_table_header():
         pdf.set_fill_color(45, 25, 82)
@@ -652,12 +754,13 @@ def build_events_pdf_bytes(appointments_list: list, family_name: str, active_use
             pdf.set_fill_color(255, 255, 255)
         pdf.set_text_color(25, 25, 35)
 
+        place_or_link = r["Link Chiamata"] if r["Modalità"] == "Online" and r["Link Chiamata"] else r["Luogo"]
         vals = [
             r["Data"],
             f"{r['Inizio']}-{r['Fine']}",
             r["Categoria"][:20],
             r["Titolo"][:32],
-            r["Luogo"][:30],
+            place_or_link[:34],
             r["Assegnati"][:22],
             r["Promemoria"][:18],
             r["Stato"],
@@ -666,10 +769,15 @@ def build_events_pdf_bytes(appointments_list: list, family_name: str, active_use
             pdf.cell(w, 6.5, _pdf_safe_text(v), border=1, align="L", fill=fill)
         pdf.ln()
 
+        extra_parts = []
+        if r["Modalità"] == "Online" and r["Link Chiamata"]:
+            extra_parts.append(f"Link: {r['Link Chiamata']}")
         if r["Note"]:
+            extra_parts.append(f"Note: {r['Note']}")
+        if extra_parts:
             pdf.set_text_color(95, 95, 110)
             pdf.set_font("Helvetica", "I", 7.5)
-            pdf.cell(sum(widths), 5.5, _pdf_safe_text(f"   Note: {r['Note'][:145]}"), border=1, fill=fill)
+            pdf.cell(sum(widths), 5.5, _pdf_safe_text(" | ".join(extra_parts)[:165]), border=1, fill=fill)
             pdf.ln()
             pdf.set_font("Helvetica", "", 8)
 
@@ -697,20 +805,24 @@ def generate_csv_template_bytes(member_names: list[str]) -> bytes:
             sample_members,
             "Portare borsone e borraccia",
             "NO",
+            "NO",
+            "",
         ]
     )
     writer.writerow(
         [
-            "Cena Famiglia",
-            "Famiglia",
+            "Call Pediatra Online",
+            "Salute",
             sample_date,
-            "20:30",
-            "22:30",
-            "Piazza Vittoria, Brescia",
+            "10:00",
+            "10:30",
+            "Meeting Online",
             "30 minuti prima",
-            ";".join(member_names) if member_names else "Mirko",
-            "Prenotato tavolo ore 20:30",
+            sample_members,
+            "Collegarsi 5 minuti prima",
             "NO",
+            "SI",
+            "https://meet.google.com/abc-defg-hij",
         ]
     )
     return buf.getvalue().encode("utf-8-sig")
@@ -811,14 +923,22 @@ def import_events_from_csv(
         else:
             valid_assigned = list(member_names)
 
-        location = _col("location") or "Luogo non specificato"
+        is_online_raw = _col("is_online").lower()
+        is_online = is_online_raw in ("1", "true", "si", "sì", "yes", "online")
+        meeting_link = _col("meeting_link")
+
+        if is_online:
+            location = "Meeting Online"
+            lat, lon = None, None
+        else:
+            location = _col("location") or "Luogo non specificato"
+            lat, lon = None, None
+            if auto_geocode and location != "Luogo non specificato":
+                lat, lon = geocode_address(location)
+
         notes = _col("notes")
         comp_raw = _col("completed").lower()
         completed = comp_raw in ("1", "true", "si", "sì", "yes", "completata")
-
-        lat, lon = None, None
-        if auto_geocode and location != "Luogo non specificato":
-            lat, lon = geocode_address(location)
 
         family_obj["appointments"].append(
             {
@@ -831,6 +951,8 @@ def import_events_from_csv(
                 "location": location,
                 "lat": lat,
                 "lon": lon,
+                "is_online": is_online,
+                "meeting_link": meeting_link,
                 "reminder": rem,
                 "assigned_to": valid_assigned,
                 "notes": notes,
@@ -1067,6 +1189,18 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
     except Exception:
         date_it = ap.get("date", "")
 
+    is_online = bool(ap.get("is_online"))
+    place_line = (
+        f"🌐 Meeting Online ({ap.get('meeting_link') or 'link non specificato'})"
+        if is_online
+        else f"📍 {ap.get('location')}"
+    )
+    template_place = (
+        f"Online - {ap.get('meeting_link')}"
+        if is_online and ap.get("meeting_link")
+        else ("Meeting Online" if is_online else ap.get("location", ""))
+    )
+
     members_by_name = {m["name"]: m for m in family_obj.get("members", [])}
     results = []
 
@@ -1082,7 +1216,7 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
                 member_name,
                 ap.get("title", ""),
                 f"{date_it} {ap.get('start_time', '')}-{ap.get('end_time', '')}",
-                ap.get("location", ""),
+                template_place,
                 ap.get("reminder", ""),
             ]
             ok, info = send_whatsapp_template(
@@ -1101,7 +1235,7 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
                 f"• *Evento:* {ap.get('title')}\n"
                 f"• *Data:* {date_it}\n"
                 f"• *Orario:* {ap.get('start_time')} - {ap.get('end_time')}\n"
-                f"• *Luogo:* {ap.get('location')}\n"
+                f"• *Luogo/Call:* {place_line}\n"
                 f"• *Promemoria:* {ap.get('reminder')}\n"
                 f"• *Note:* {ap.get('notes') or 'Nessuna'}"
             )
@@ -1134,6 +1268,15 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
         if ap.get("wa_last_sent")
         else ""
     )
+    is_online = bool(ap.get("is_online"))
+    meeting_link = str(ap.get("meeting_link") or "").strip()
+    if is_online:
+        loc_html = "🌐 <strong>Meeting Online</strong>"
+        if meeting_link:
+            loc_html += f' &nbsp;|&nbsp; 🔗 <a href="{meeting_link}" target="_blank" style="color:#00f0ff; font-weight:700;">Apri chiamata</a>'
+    else:
+        loc_html = f'📍 <strong>{ap["location"]}</strong>'
+
     assigned_str = ", ".join(ap.get("assigned_to", []))
     notes_text = ap.get("notes") or "Nessuna nota."
     opacity_val = "0.68" if ap.get("completed") else "1.0"
@@ -1147,7 +1290,7 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
         f'<div style="color:#e5defa; font-size:0.92rem; margin-bottom:6px;">'
         f'📅 <strong>{date_it}</strong> &nbsp;|&nbsp; '
         f'⏰ <strong>{ap["start_time"]} - {ap["end_time"]}</strong> &nbsp;|&nbsp; '
-        f'📍 <strong>{ap["location"]}</strong>'
+        f'{loc_html}'
         f'</div>'
         f'<div>'
         f'<span class="hud-pill">🔔 {ap["reminder"]}</span>'
@@ -1257,6 +1400,7 @@ if not st.session_state.authenticated_family:
                             "template_name": "",
                             "language_code": "it",
                         },
+                        "meeting_links": [],
                         "members": [
                             {
                                 "name": first_member.strip(),
@@ -1283,6 +1427,7 @@ family_obj = families_dict[current_family_name]
 members = family_obj.get("members", [])
 member_names = [m["name"] for m in members]
 appointments = family_obj.get("appointments", [])
+meeting_links = family_obj.get("meeting_links", [])
 
 with st.sidebar:
     st.markdown(
@@ -1347,12 +1492,17 @@ st.markdown(
 active_reminders = get_active_reminders(appointments, st.session_state.active_user)
 if active_reminders:
     for ap, start_dt in active_reminders:
+        place_info = (
+            f"Online ({ap.get('meeting_link')})"
+            if ap.get("is_online") and ap.get("meeting_link")
+            else ("Meeting Online" if ap.get("is_online") else ap.get("location", ""))
+        )
         st.markdown(
             f"""
             <div class="reminder-alert">
                 🔔 <strong>PROMEMORIA MISSIONE ({ap['reminder'].upper()}):</strong>
                 <b>{ap['title']}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{ap['start_time']}</b>
-                presso <b>{ap['location']}</b> (Per: {', '.join(ap.get('assigned_to', []))})
+                presso <b>{place_info}</b> (Per: {', '.join(ap.get('assigned_to', []))})
             </div>
             """,
             unsafe_allow_html=True,
@@ -1377,10 +1527,11 @@ if nav_page == "📅 Calendario Mensile":
     for ap in filtered_appointments:
         cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85", "badge": "M"})
         ev_color = "#525266" if ap.get("completed") else cat_info["color"]
+        online_prefix = "🌐 " if ap.get("is_online") else ""
         cal_events.append(
             {
                 "id": ap["id"],
-                "title": f"{ap['start_time']} {ap['title']} ({', '.join(ap.get('assigned_to', []))})",
+                "title": f"{ap['start_time']} {online_prefix}{ap['title']} ({', '.join(ap.get('assigned_to', []))})",
                 "start": f"{ap['date']}T{ap['start_time']}:00",
                 "end": f"{ap['date']}T{ap['end_time']}:00",
                 "backgroundColor": ev_color,
@@ -1473,10 +1624,14 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
         st.subheader("🗺️ Radar & Mappa Missioni")
 
         geo_items = [
-            ap for ap in visible_appointments if ap.get("lat") is not None and ap.get("lon") is not None
+            ap
+            for ap in visible_appointments
+            if not ap.get("is_online") and ap.get("lat") is not None and ap.get("lon") is not None
         ]
         non_geo_items = [
-            ap for ap in visible_appointments if ap.get("lat") is None or ap.get("lon") is None
+            ap
+            for ap in visible_appointments
+            if not ap.get("is_online") and (ap.get("lat") is None or ap.get("lon") is None)
         ]
 
         if non_geo_items:
@@ -1642,63 +1797,118 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
     with tab_single:
         st.subheader("➕ Crea Nuova Missione Familiare")
 
-        with st.form("new_mission_form", clear_on_submit=True):
-            c1, c2 = st.columns([2, 1])
-            with c1:
-                title = st.text_input("🎯 Titolo Appuntamento / Missione *", placeholder="Es. Allenamento Calcio / Cena dai Nonni")
-            with c2:
-                category = st.selectbox("🏷️ Categoria Icona Mappa", options=list(CATEGORY_STYLES.keys()))
+        c1, c2 = st.columns([2, 1])
+        with c1:
+            title = st.text_input(
+                "🎯 Titolo Appuntamento / Missione *",
+                placeholder="Es. Allenamento Calcio / Riunione Online",
+                key="new_ev_title",
+            )
+        with c2:
+            category = st.selectbox(
+                "🏷️ Categoria Icona Mappa",
+                options=list(CATEGORY_STYLES.keys()),
+                key="new_ev_category",
+            )
 
-            d1, d2, d3 = st.columns(3)
-            with d1:
-                ap_date = st.date_input("📅 Data", value=date.today(), format="DD/MM/YYYY")
-            with d2:
-                start_t = st.time_input("⏰ Orario Inizio", value=time(17, 0))
-            with d3:
-                end_t = st.time_input("🏁 Orario Fine", value=time(18, 0))
+        d1, d2, d3 = st.columns(3)
+        with d1:
+            ap_date = st.date_input("📅 Data", value=date.today(), format="DD/MM/YYYY", key="new_ev_date")
+        with d2:
+            start_t = st.time_input("⏰ Orario Inizio", value=time(17, 0), key="new_ev_start")
+        with d3:
+            end_t = st.time_input("🏁 Orario Fine", value=time(18, 0), key="new_ev_end")
 
+        is_online = st.checkbox("🌐 Meeting online (disabilita indirizzo e abilita link chiamata)", value=False, key="new_ev_online")
+
+        if not is_online:
             l1, l2 = st.columns([2, 1])
             with l1:
                 location = st.text_input(
                     "📍 Luogo (Indirizzo o Città per il marker sulla mappa)",
                     placeholder="Es. Via Roma 10, Brescia",
+                    key="new_ev_location",
                 )
             with l2:
                 reminder = st.selectbox(
                     "🔔 Promemoria",
                     options=REMINDER_OPTIONS,
                     index=5,
+                    key="new_ev_reminder_pres",
                 )
-
-            assigned_to = st.multiselect(
-                "👥 A quali membri della famiglia deve comparire ed essere ricordato? *",
-                options=member_names,
-                default=member_names,
-            )
-
-            notes = st.text_area(
-                "📝 Note della missione",
-                placeholder="Inserisci dettagli utili, documenti da portare, codice citofono...",
-            )
-
-            send_wa_now = st.checkbox("📲 Invia subito notifica WhatsApp Cloud API ai membri assegnati", value=False)
-
+            meeting_link = ""
+            manual_lat = ""
+            manual_lon = ""
             with st.expander("🧭 Coordinate GPS manuali (opzionale)"):
                 g1, g2 = st.columns(2)
-                manual_lat = g1.text_input("Latitudine (es. 45.5398)", value="")
-                manual_lon = g2.text_input("Longitudine (es. 10.2191)", value="")
+                manual_lat = g1.text_input("Latitudine (es. 45.5398)", value="", key="new_ev_lat")
+                manual_lon = g2.text_input("Longitudine (es. 10.2191)", value="", key="new_ev_lon")
+        else:
+            location = "Meeting Online"
+            manual_lat = ""
+            manual_lon = ""
+            link_options = ["— Seleziona un link salvato —", "— Inserisci / modifica manualmente —"] + [
+                f"{item['label']} ({item['url']})" for item in meeting_links
+            ]
+            col_lnk_sel, col_rem_on = st.columns([2, 1])
+            with col_lnk_sel:
+                selected_link_opt = st.selectbox(
+                    "🔗 Scegli dall'elenco link salvati nel pannello Admin",
+                    options=link_options,
+                    key="new_ev_link_select",
+                )
+            with col_rem_on:
+                reminder = st.selectbox(
+                    "🔔 Promemoria",
+                    options=REMINDER_OPTIONS,
+                    index=5,
+                    key="new_ev_reminder_on",
+                )
 
-            submitted = st.form_submit_button("🚀 SALVA MISSIONE SULLA MAPPA", use_container_width=True)
+            default_url_val = ""
+            if selected_link_opt not in ("— Seleziona un link salvato —", "— Inserisci / modifica manualmente —"):
+                idx_found = link_options.index(selected_link_opt) - 2
+                if 0 <= idx_found < len(meeting_links):
+                    default_url_val = meeting_links[idx_found]["url"]
 
-            if submitted:
-                if not title.strip():
-                    st.error("Inserisci il titolo dell'appuntamento.")
-                elif not assigned_to:
-                    st.error("Seleziona almeno un membro della famiglia a cui assegnare l'appuntamento.")
-                elif end_t < start_t:
-                    st.error("L'orario di fine non può essere precedente all'orario di inizio.")
-                else:
-                    lat, lon = None, None
+            meeting_link = st.text_input(
+                "🔗 Link alla chiamata online *",
+                value=default_url_val,
+                placeholder="https://meet.google.com/... oppure https://zoom.us/j/...",
+                key="new_ev_meeting_link",
+            )
+
+        assigned_to = st.multiselect(
+            "👥 A quali membri della famiglia deve comparire ed essere ricordato? *",
+            options=member_names,
+            default=member_names,
+            key="new_ev_assigned",
+        )
+
+        notes = st.text_area(
+            "📝 Note della missione",
+            placeholder="Inserisci dettagli utili, documenti da portare, codice accesso call...",
+            key="new_ev_notes",
+        )
+
+        send_wa_now = st.checkbox(
+            "📲 Invia subito notifica WhatsApp Cloud API ai membri assegnati",
+            value=False,
+            key="new_ev_wa",
+        )
+
+        if st.button("🚀 SALVA MISSIONE", use_container_width=True, key="btn_save_mission"):
+            if not title.strip():
+                st.error("Inserisci il titolo dell'appuntamento.")
+            elif not assigned_to:
+                st.error("Seleziona almeno un membro della famiglia a cui assegnare l'appuntamento.")
+            elif end_t < start_t:
+                st.error("L'orario di fine non può essere precedente all'orario di inizio.")
+            elif is_online and not meeting_link.strip():
+                st.error("Per un meeting online inserisci o seleziona il link alla chiamata.")
+            else:
+                lat, lon = None, None
+                if not is_online:
                     if manual_lat.strip() and manual_lon.strip():
                         try:
                             lat = float(manual_lat.strip().replace(",", "."))
@@ -1706,50 +1916,54 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
                         except ValueError:
                             st.warning("Coordinate manuali non valide, provo con la ricerca automatica dell'indirizzo.")
 
-                    if lat is None and location.strip():
+                    if lat is None and location.strip() and location.strip() != "Luogo non specificato":
                         with st.spinner("Localizzazione punto missione sul radar..."):
                             lat, lon = geocode_address(location.strip())
 
-                    new_ap = {
-                        "id": f"MIS-{uuid.uuid4().hex[:6].upper()}",
-                        "title": title.strip(),
-                        "category": category,
-                        "date": str(ap_date),
-                        "start_time": start_t.strftime("%H:%M"),
-                        "end_time": end_t.strftime("%H:%M"),
-                        "location": location.strip() or "Luogo non specificato",
-                        "lat": lat,
-                        "lon": lon,
-                        "reminder": reminder,
-                        "assigned_to": assigned_to,
-                        "notes": notes.strip(),
-                        "completed": False,
-                        "wa_last_sent": "",
-                    }
+                new_ap = {
+                    "id": f"MIS-{uuid.uuid4().hex[:6].upper()}",
+                    "title": title.strip(),
+                    "category": category,
+                    "date": str(ap_date),
+                    "start_time": start_t.strftime("%H:%M"),
+                    "end_time": end_t.strftime("%H:%M"),
+                    "location": "Meeting Online" if is_online else (location.strip() or "Luogo non specificato"),
+                    "lat": lat,
+                    "lon": lon,
+                    "is_online": is_online,
+                    "meeting_link": meeting_link.strip() if is_online else "",
+                    "reminder": reminder,
+                    "assigned_to": assigned_to,
+                    "notes": notes.strip(),
+                    "completed": False,
+                    "wa_last_sent": "",
+                }
 
-                    if send_wa_now:
-                        wa_results = notify_appointment_whatsapp(new_ap, family_obj)
-                        for m_name, ok, detail in wa_results:
-                            if ok:
-                                st.success(f"WhatsApp {m_name}: {detail}")
-                            else:
-                                st.warning(f"WhatsApp {m_name}: {detail}")
+                if send_wa_now:
+                    wa_results = notify_appointment_whatsapp(new_ap, family_obj)
+                    for m_name, ok, detail in wa_results:
+                        if ok:
+                            st.success(f"WhatsApp {m_name}: {detail}")
+                        else:
+                            st.warning(f"WhatsApp {m_name}: {detail}")
 
-                    family_obj["appointments"].append(new_ap)
-                    save_db(db)
+                family_obj["appointments"].append(new_ap)
+                save_db(db)
 
-                    if lat is not None:
-                        st.success(f"Missione '{title}' salvata e posizionata sulla mappa!")
-                    else:
-                        st.warning(
-                            f"Missione '{title}' salvata! Indirizzo non geocodificato automaticamente: potrai localizzarlo dalla mappa o inserire coordinate GPS."
-                        )
+                if is_online:
+                    st.success(f"Meeting online '{title}' salvato!")
+                elif lat is not None:
+                    st.success(f"Missione '{title}' salvata e posizionata sulla mappa!")
+                else:
+                    st.warning(
+                        f"Missione '{title}' salvata! Indirizzo non geocodificato automaticamente: potrai localizzarlo dalla mappa o inserire coordinate GPS."
+                    )
 
     with tab_csv:
         st.subheader("📥 Caricamento Massivo Eventi via Template CSV")
         st.markdown(
             "1. Scarica il **Template CSV** qui sotto.\n"
-            "2. Compila una riga per ogni evento (`date` in formato `YYYY-MM-DD` o `DD/MM/YYYY`, `assigned_to` con i nomi dei membri separati da `;`).\n"
+            "2. Compila una riga per ogni evento (`date` in formato `YYYY-MM-DD` o `DD/MM/YYYY`, `assigned_to` con i nomi dei membri separati da `;`, `is_online` su `SI`/`NO` e `meeting_link` per le call).\n"
             "3. Carica il file CSV compilato per importare tutti gli eventi nel calendario e nella lista."
         )
 
@@ -1762,9 +1976,9 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
         )
 
         st.markdown("---")
-        uploaded_csv = st.file_uploader("Carica il file CSV compilato", type=["csv"])
+        uploaded_csv = st.file_uploader("Carica il file CSV compilato", type=["csv"], key="upload_events_csv")
         geo_on_import = st.checkbox(
-            "Localizza automaticamente gli indirizzi sulla mappa durante l'importazione (richiede qualche secondo in più)",
+            "Localizza automaticamente gli indirizzi fisici sulla mappa durante l'importazione",
             value=False,
         )
 
@@ -1786,15 +2000,16 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
 
 
 # =============================================================================
-# PAGINA 3: PANNELLO ADMIN (PASSWORD, MEMBRI, WHATSAPP & GITHUB SYNC)
+# PAGINA 3: PANNELLO ADMIN (PASSWORD, MEMBRI, LINK MEETING, WHATSAPP & GITHUB)
 # =============================================================================
 elif nav_page == "⚙️ Impostazioni Famiglia & Password":
     st.subheader(f"⚙️ Pannello Admin — {current_family_name}")
 
-    tab_pwd, tab_members, tab_wa, tab_gh = st.tabs(
+    tab_pwd, tab_members, tab_links, tab_wa, tab_gh = st.tabs(
         [
             "🔐 Cambio Password Home",
             "👥 Membri & Telefoni",
+            "🔗 Link Meeting Online",
             "📲 WhatsApp Cloud API",
             "☁️ Sincronizza GitHub",
         ]
@@ -1876,6 +2091,69 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                 save_db(db)
                 st.success(f"{rem_member} rimosso.")
                 st.rerun()
+
+    with tab_links:
+        st.markdown(
+            "Gestisci l'elenco dei **link per meeting online** (Google Meet, Zoom, Teams, ecc.) da selezionare rapidamente quando crei un evento online."
+        )
+
+        if meeting_links:
+            df_links = pd.DataFrame(meeting_links)
+            df_links.columns = ["Etichetta", "Link Chiamata"]
+            st.dataframe(df_links, use_container_width=True, hide_index=True)
+
+            link_labels_list = [f"{idx + 1}. {item['label']} — {item['url']}" for idx, item in enumerate(meeting_links)]
+            del_link_sel = st.selectbox("Rimuovi un link dall'elenco", options=link_labels_list, key="del_meeting_link_sel")
+            if st.button("🗑️ Elimina Link Selezionato"):
+                del_idx = link_labels_list.index(del_link_sel)
+                family_obj["meeting_links"].pop(del_idx)
+                save_db(db)
+                st.success("Link rimosso dall'elenco.")
+                st.rerun()
+        else:
+            st.info("Nessun link salvato al momento. Aggiungine uno singolarmente o carica un file CSV qui sotto.")
+
+        st.markdown("---")
+        st.markdown("### ➕ Aggiungi Link Singolo")
+        l_col1, l_col2 = st.columns([1.2, 2.3])
+        with l_col1:
+            new_link_label = st.text_input("Etichetta / Nome call", placeholder="Es. Meet Pediatra")
+        with l_col2:
+            new_link_url = st.text_input("URL chiamata *", placeholder="https://meet.google.com/...")
+
+        if st.button("💾 Salva Link Singolo"):
+            u_clean = new_link_url.strip()
+            lbl_clean = new_link_label.strip() or u_clean
+            if not u_clean:
+                st.warning("Inserisci l'URL del meeting.")
+            elif not (u_clean.startswith("http://") or u_clean.startswith("https://")):
+                st.warning("Il link deve iniziare con http:// o https://.")
+            else:
+                family_obj.setdefault("meeting_links", []).append({"label": lbl_clean, "url": u_clean})
+                save_db(db)
+                st.success(f"Link '{lbl_clean}' aggiunto!")
+                st.rerun()
+
+        st.markdown("---")
+        st.markdown("### 📥 Importa Elenco Link da File CSV")
+        links_tpl_bytes = generate_meeting_links_csv_template_bytes()
+        st.download_button(
+            label="⬇️ Scarica Template CSV Link",
+            data=links_tpl_bytes,
+            file_name="template_link_meeting.csv",
+            mime="text/csv",
+        )
+        uploaded_links_csv = st.file_uploader("Carica CSV link meeting", type=["csv"], key="upload_links_csv")
+        if uploaded_links_csv is not None:
+            if st.button("📥 Importa Link dal CSV", use_container_width=True):
+                added_n, link_errs = import_meeting_links_from_csv(uploaded_links_csv, family_obj)
+                if added_n > 0:
+                    save_db(db)
+                    st.success(f"Importati {added_n} nuovi link meeting!")
+                for e in link_errs:
+                    st.warning(e)
+                if added_n > 0:
+                    st.rerun()
 
     with tab_wa:
         st.markdown(
