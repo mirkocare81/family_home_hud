@@ -1,9 +1,11 @@
 import base64
 import csv
+import hashlib
 import html
 import io
 import json
 import os
+import secrets
 import sqlite3
 import threading
 import time as pytime
@@ -45,6 +47,14 @@ SQLITE_DB_PATH = "family_database.sqlite"
 GITHUB_SYNC_INTERVAL_SEC = 120  # Ogni 2 minuti
 DEFAULT_TIMEZONE = "Europe/Rome"
 DEFAULT_TZ_OFFSET_HOURS = 0
+
+DEFAULT_UI_STYLE = {
+    "primary_color": "#ff2a85",     # Rosa neon Vice City
+    "secondary_color": "#00f0ff",   # Ciano neon
+    "accent_color": "#ff9e00",      # Tramonto ambra
+    "glow_intensity": 1.0,          # Moltiplicatore glow (0.0 - 2.5)
+    "card_radius": 12,              # Raggio bordi (px)
+}
 
 COMMON_TIMEZONES = [
     "Europe/Rome",
@@ -127,6 +137,75 @@ CSV_TEMPLATE_COLUMNS = [
 ]
 
 DB_IO_LOCK = threading.Lock()
+
+
+# -----------------------------------------------------------------------------
+# SICUREZZA PASSWORD (HASH SHA-256 CON SALT)
+# -----------------------------------------------------------------------------
+def hash_password(plain_password: str, salt: str | None = None) -> str:
+    pwd = str(plain_password or "")
+    use_salt = salt or secrets.token_hex(8)
+    digest = hashlib.sha256(f"{use_salt}:{pwd}".encode("utf-8")).hexdigest()
+    return f"sha256${use_salt}${digest}"
+
+
+def verify_password(plain_password: str, stored_secret: str) -> bool:
+    pwd = str(plain_password or "")
+    sec = str(stored_secret or "")
+    if not sec:
+        return pwd == ""
+    if sec.startswith("sha256$"):
+        parts = sec.split("$", 2)
+        if len(parts) == 3:
+            _, salt, expected_hash = parts
+            computed = hashlib.sha256(f"{salt}:{pwd}".encode("utf-8")).hexdigest()
+            return secrets.compare_digest(computed, expected_hash)
+        return False
+    # Confronto legacy in chiaro se presente
+    return secrets.compare_digest(pwd, sec)
+
+
+def ensure_hashed_secret(raw_or_hashed: str, default_plain: str = "1234") -> str:
+    val = str(raw_or_hashed or "").strip()
+    if not val:
+        val = default_plain
+    if val.startswith("sha256$"):
+        return val
+    return hash_password(val)
+
+
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    c = str(hex_color or "#ff2a85").strip().lstrip("#")
+    if len(c) != 6:
+        c = "ff2a85"
+    try:
+        r = int(c[0:2], 16)
+        g = int(c[2:4], 16)
+        b = int(c[4:6], 16)
+        a = max(0.0, min(1.0, float(alpha)))
+        return f"rgba({r}, {g}, {b}, {a:.2f})"
+    except ValueError:
+        return f"rgba(255, 42, 133, {alpha:.2f})"
+
+
+def get_family_ui_style(family_obj: dict | None) -> dict:
+    base = dict(DEFAULT_UI_STYLE)
+    if isinstance(family_obj, dict):
+        saved = family_obj.get("ui_style")
+        if isinstance(saved, dict):
+            for k in ("primary_color", "secondary_color", "accent_color"):
+                v = str(saved.get(k) or "").strip()
+                if v.startswith("#") and len(v) == 7:
+                    base[k] = v
+            try:
+                base["glow_intensity"] = max(0.0, min(2.5, float(saved.get("glow_intensity", 1.0))))
+            except (TypeError, ValueError):
+                pass
+            try:
+                base["card_radius"] = max(2, min(28, int(saved.get("card_radius", 12))))
+            except (TypeError, ValueError):
+                pass
+    return base
 
 
 # -----------------------------------------------------------------------------
@@ -315,78 +394,95 @@ def push_json_to_github(gh_cfg: dict, mode: str = "manuale") -> tuple[bool, str]
 # -----------------------------------------------------------------------------
 # PERSISTENZA JSON + SQLITE
 # -----------------------------------------------------------------------------
-def default_db() -> dict:
+def _build_default_family_entry(
+    password_plain: str = "vice2026",
+    timezone_name: str = DEFAULT_TIMEZONE,
+    members_seed: list[dict] | None = None,
+    appointments_seed: list[dict] | None = None,
+) -> dict:
     default_wa_phone, default_wa_token = get_resolved_wa_credentials({})
+    if members_seed is None:
+        members_seed = [
+            {
+                "name": "Mirko",
+                "role": "Admin",
+                "color": "#00f0ff",
+                "icon": "M",
+                "phone": "",
+                "password_hash": hash_password("mirko2026"),
+            },
+            {
+                "name": "Elena",
+                "role": "Membro",
+                "color": "#ff2a85",
+                "icon": "E",
+                "phone": "",
+                "password_hash": hash_password("elena2026"),
+            },
+            {
+                "name": "Leo",
+                "role": "Membro",
+                "color": "#ff9e00",
+                "icon": "L",
+                "phone": "",
+                "password_hash": hash_password("leo2026"),
+            },
+        ]
+    if appointments_seed is None:
+        appointments_seed = [
+            {
+                "id": "MIS-1001",
+                "title": "Visita Dentistica Leo",
+                "category": "Salute",
+                "date": str(date.today() + timedelta(days=1)),
+                "start_time": "16:30",
+                "end_time": "17:30",
+                "location": "Piazza della Loggia, Brescia",
+                "lat": 45.5398,
+                "lon": 10.2191,
+                "is_online": False,
+                "meeting_link": "",
+                "reminder": "1 ora prima",
+                "assigned_to": ["Mirko", "Elena", "Leo"],
+                "notes": "Portare tessera sanitaria e radiografia precedente.",
+                "completed": False,
+                "wa_last_sent": "",
+            }
+        ]
+    return {
+        "password": ensure_hashed_secret(password_plain, "vice2026"),
+        "timezone": timezone_name,
+        "timezone_offset_hours": DEFAULT_TZ_OFFSET_HOURS,
+        "ui_style": dict(DEFAULT_UI_STYLE),
+        "whatsapp_config": {
+            "phone_number_id": default_wa_phone,
+            "access_token": default_wa_token,
+            "api_version": GRAPH_API_VERSION,
+            "mode": "text",
+            "template_name": "",
+            "language_code": "it",
+        },
+        "meeting_links": [
+            {
+                "label": "Google Meet Famiglia",
+                "url": "https://meet.google.com/new",
+            },
+            {
+                "label": "Zoom Stanza Principale",
+                "url": "https://zoom.us/j/1234567890",
+            },
+        ],
+        "members": members_seed,
+        "appointments": appointments_seed,
+    }
+
+
+def default_db() -> dict:
     return {
         "github_sync": default_github_config(),
         "families": {
-            "Famiglia Rossi": {
-                "password": "vice2026",
-                "timezone": DEFAULT_TIMEZONE,
-                "timezone_offset_hours": DEFAULT_TZ_OFFSET_HOURS,
-                "whatsapp_config": {
-                    "phone_number_id": default_wa_phone,
-                    "access_token": default_wa_token,
-                    "api_version": GRAPH_API_VERSION,
-                    "mode": "text",
-                    "template_name": "",
-                    "language_code": "it",
-                },
-                "meeting_links": [
-                    {
-                        "label": "Google Meet Famiglia",
-                        "url": "https://meet.google.com/new",
-                    },
-                    {
-                        "label": "Zoom Stanza Principale",
-                        "url": "https://zoom.us/j/1234567890",
-                    },
-                ],
-                "members": [
-                    {
-                        "name": "Mirko",
-                        "role": "Admin",
-                        "color": "#00f0ff",
-                        "icon": "M",
-                        "phone": "",
-                    },
-                    {
-                        "name": "Elena",
-                        "role": "Membro",
-                        "color": "#ff2a85",
-                        "icon": "E",
-                        "phone": "",
-                    },
-                    {
-                        "name": "Leo",
-                        "role": "Membro",
-                        "color": "#ff9e00",
-                        "icon": "L",
-                        "phone": "",
-                    },
-                ],
-                "appointments": [
-                    {
-                        "id": "MIS-1001",
-                        "title": "Visita Dentistica Leo",
-                        "category": "Salute",
-                        "date": str(date.today() + timedelta(days=1)),
-                        "start_time": "16:30",
-                        "end_time": "17:30",
-                        "location": "Piazza della Loggia, Brescia",
-                        "lat": 45.5398,
-                        "lon": 10.2191,
-                        "is_online": False,
-                        "meeting_link": "",
-                        "reminder": "1 ora prima",
-                        "assigned_to": ["Mirko", "Elena", "Leo"],
-                        "notes": "Portare tessera sanitaria e radiografia precedente.",
-                        "completed": False,
-                        "wa_last_sent": "",
-                    }
-                ],
-            }
-        }
+            "Famiglia Rossi": _build_default_family_entry("vice2026"),
+        },
     }
 
 
@@ -468,9 +564,15 @@ def _normalize_db_structure(data: dict) -> dict:
     merged_gh["token"] = get_resolved_github_token(merged_gh)
     data["github_sync"] = merged_gh
 
+    if not data.get("families"):
+        data["families"] = {"Famiglia Rossi": _build_default_family_entry("vice2026")}
+
     for _, fam in data.get("families", {}).items():
+        fam["password"] = ensure_hashed_secret(fam.get("password", ""), "vice2026")
         fam["timezone"] = get_family_timezone_name(fam)
         fam["timezone_offset_hours"] = get_family_tz_offset_hours(fam)
+        fam["ui_style"] = get_family_ui_style(fam)
+
         wa_saved = fam.get("whatsapp_config") or {}
         res_phone, res_token = get_resolved_wa_credentials(wa_saved)
         fam["whatsapp_config"] = {
@@ -494,6 +596,12 @@ def _normalize_db_structure(data: dict) -> dict:
 
         for m in fam.get("members", []):
             m.setdefault("phone", "")
+            raw_mpwd = str(m.get("password_hash") or m.get("password") or "").strip()
+            if not raw_mpwd:
+                raw_mpwd = f"{str(m.get('name', 'utente')).lower().replace(' ', '')}2026"
+            m["password_hash"] = ensure_hashed_secret(raw_mpwd, "utente2026")
+            m.pop("password", None)
+
         for ap in fam.get("appointments", []):
             ap.setdefault("wa_last_sent", "")
             ap.setdefault("is_online", False)
@@ -607,9 +715,26 @@ def geocode_address(address: str):
 # -----------------------------------------------------------------------------
 # MAPPA NEURALE RIEPILOGO MEETING ONLINE (STILE GTA VI / VICE CITY)
 # -----------------------------------------------------------------------------
-def render_neural_map_box(online_items: list[dict], members_list: list[dict], height: int = 450) -> None:
+def render_neural_map_box(
+    online_items: list[dict],
+    members_list: list[dict],
+    ui_style: dict | None = None,
+    height: int = 450,
+) -> None:
     """Mostra un grafo neurale SVG/HTML in stile GTA VI con i meeting online e i membri assegnati."""
-    member_color_map = {m.get("name"): m.get("color", "#00f0ff") for m in members_list}
+    st_cfg = get_family_ui_style(ui_style if isinstance(ui_style, dict) and "primary_color" in ui_style else {"ui_style": ui_style or {}})
+    c_prim = st_cfg["primary_color"]
+    c_sec = st_cfg["secondary_color"]
+    c_acc = st_cfg["accent_color"]
+    glow = st_cfg["glow_intensity"]
+    rad = st_cfg["card_radius"]
+
+    glow_px_outer = round(22 * glow)
+    glow_px_inner = round(16 * glow)
+    glow_op_outer = min(0.85, 0.32 * glow)
+    glow_op_inner = min(0.75, 0.16 * glow)
+
+    member_color_map = {m.get("name"): m.get("color", c_sec) for m in members_list}
 
     svg_w = 520
     svg_h = 330
@@ -625,7 +750,7 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
             usable_h = svg_h - 2 * margin_y
             ny = margin_y + (usable_h * idx / (count - 1))
         nx = 295.0
-        cat_color = "#6b7280" if ap.get("completed") else CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85"})["color"]
+        cat_color = "#6b7280" if ap.get("completed") else CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": c_prim})["color"]
         meeting_nodes.append({
             "ap": ap,
             "x": nx,
@@ -653,18 +778,18 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
             "name": person,
             "x": mx,
             "y": my,
-            "color": member_color_map.get(person, "#ff9e00"),
+            "color": member_color_map.get(person, c_acc),
         })
 
     member_pos_map = {mn["name"]: (mn["x"], mn["y"], mn["color"]) for mn in member_nodes}
 
     edges_svg = [
-        """
+        f"""
         <defs>
             <linearGradient id="viceBeamGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="#ff2a85" />
-                <stop offset="55%" stop-color="#ff9e00" />
-                <stop offset="100%" stop-color="#00f0ff" />
+                <stop offset="0%" stop-color="{c_prim}" />
+                <stop offset="55%" stop-color="{c_acc}" />
+                <stop offset="100%" stop-color="{c_sec}" />
             </linearGradient>
         </defs>
         """
@@ -687,10 +812,10 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
     nodes_svg = []
     nodes_svg.append(
         f'<g>'
-        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="36" fill="none" stroke="#ff2a85" stroke-width="1.4" stroke-dasharray="4,3" stroke-opacity="0.7" />'
-        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="31" fill="#18082e" stroke="#00f0ff" stroke-width="3" />'
-        f'<text x="{hub_x:.1f}" y="{hub_y - 3:.1f}" text-anchor="middle" fill="#ff2a85" font-size="9.5" font-weight="bold">VICE HUB</text>'
-        f'<text x="{hub_x:.1f}" y="{hub_y + 10:.1f}" text-anchor="middle" fill="#00f0ff" font-size="11" font-weight="bold">CALL ({count})</text>'
+        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="36" fill="none" stroke="{c_prim}" stroke-width="1.4" stroke-dasharray="4,3" stroke-opacity="0.7" />'
+        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="31" fill="#18082e" stroke="{c_sec}" stroke-width="3" />'
+        f'<text x="{hub_x:.1f}" y="{hub_y - 3:.1f}" text-anchor="middle" fill="{c_prim}" font-size="9.5" font-weight="bold">VICE HUB</text>'
+        f'<text x="{hub_x:.1f}" y="{hub_y + 10:.1f}" text-anchor="middle" fill="{c_sec}" font-size="11" font-weight="bold">CALL ({count})</text>'
         f'</g>'
     )
 
@@ -701,9 +826,9 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
         nodes_svg.append(
             f'<g>'
             f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="18" fill="#140726" stroke="{mn["color"]}" stroke-width="2.8" />'
-            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="6" fill="#ff9e00" />'
+            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="6" fill="{c_acc}" />'
             f'<text x="{mn["x"]:.1f}" y="{mn["y"] - 23:.1f}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="bold">{short_title}</text>'
-            f'<text x="{mn["x"]:.1f}" y="{mn["y"] + 31:.1f}" text-anchor="middle" fill="#ffbe4f" font-size="9">{time_tag}</text>'
+            f'<text x="{mn["x"]:.1f}" y="{mn["y"] + 31:.1f}" text-anchor="middle" fill="{c_acc}" font-size="9">{time_tag}</text>'
             f'</g>'
         )
 
@@ -731,25 +856,25 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
                 d_it = ap.get("date", "")
             t_esc = html.escape(ap.get("title", ""))
             cat_esc = html.escape(ap.get("category", "Famiglia"))
-            cat_col = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85"})["color"]
+            cat_col = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": c_prim})["color"]
             lnk = str(ap.get("meeting_link") or "").strip()
             lnk_html = (
-                f'<a href="{html.escape(lnk)}" target="_blank" style="color:#00f0ff; text-decoration:none; font-weight:800;">🔗 ENTRA CALL</a>'
+                f'<a href="{html.escape(lnk)}" target="_blank" style="color:{c_sec}; text-decoration:none; font-weight:800;">🔗 ENTRA CALL</a>'
                 if lnk
-                else '<span style="color:#ff9e00;">Senza link</span>'
+                else f'<span style="color:{c_acc};">Senza link</span>'
             )
             who_esc = html.escape(", ".join(ap.get("assigned_to", [])))
             summary_cards_html.append(
-                f'<div style="background:linear-gradient(90deg, rgba(255,42,133,0.10), rgba(0,240,255,0.08)); '
-                f'border-left:3px solid {cat_col}; border-top:1px solid rgba(255,42,133,0.28); '
-                f'border-right:1px solid rgba(0,240,255,0.25); border-bottom:1px solid rgba(255,158,0,0.25); '
-                f'border-radius:8px; padding:7px 10px; margin-bottom:6px; font-size:0.82rem;">'
+                f'<div style="background:linear-gradient(90deg, {_hex_to_rgba(c_prim, 0.12)}, {_hex_to_rgba(c_sec, 0.10)}); '
+                f'border-left:3px solid {cat_col}; border-top:1px solid {_hex_to_rgba(c_prim, 0.30)}; '
+                f'border-right:1px solid {_hex_to_rgba(c_sec, 0.25)}; border-bottom:1px solid {_hex_to_rgba(c_acc, 0.25)}; '
+                f'border-radius:{max(4, rad - 3)}px; padding:7px 10px; margin-bottom:6px; font-size:0.82rem;">'
                 f'<div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">'
                 f'<b style="color:#fff;">🌐 {t_esc} <span style="color:{cat_col}; font-size:0.72rem;">[{cat_esc}]</span></b>'
                 f'{lnk_html}'
                 f'</div>'
                 f'<div style="color:#e6dcff; font-size:0.76rem; margin-top:2px;">'
-                f'{d_it} · <span style="color:#ffbe4f;">{html.escape(ap.get("start_time", ""))}-{html.escape(ap.get("end_time", ""))}</span> · 👥 {who_esc}'
+                f'{d_it} · <span style="color:{c_acc};">{html.escape(ap.get("start_time", ""))}-{html.escape(ap.get("end_time", ""))}</span> · 👥 {who_esc}'
                 f'</div>'
                 f'</div>'
             )
@@ -771,13 +896,13 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
         }}
         .neural-panel {{
             height: 100%;
-            background: radial-gradient(circle at 15% 20%, rgba(255, 42, 133, 0.22), transparent 46%),
-                        radial-gradient(circle at 88% 22%, rgba(0, 240, 255, 0.18), transparent 44%),
-                        radial-gradient(circle at 55% 92%, rgba(255, 158, 0, 0.16), transparent 50%),
+            background: radial-gradient(circle at 15% 20%, {_hex_to_rgba(c_prim, 0.24)}, transparent 46%),
+                        radial-gradient(circle at 88% 22%, {_hex_to_rgba(c_sec, 0.20)}, transparent 44%),
+                        radial-gradient(circle at 55% 92%, {_hex_to_rgba(c_acc, 0.18)}, transparent 50%),
                         linear-gradient(155deg, #0b0518 0%, #16092e 55%, #090414 100%);
-            border: 2px solid #ff2a85;
-            box-shadow: 0 0 22px rgba(255, 42, 133, 0.30), inset 0 0 18px rgba(0, 240, 255, 0.14);
-            border-radius: 12px;
+            border: 2px solid {c_prim};
+            box-shadow: 0 0 {glow_px_outer}px {_hex_to_rgba(c_prim, glow_op_outer)}, inset 0 0 {glow_px_inner}px {_hex_to_rgba(c_sec, glow_op_inner)};
+            border-radius: {rad}px;
             padding: 10px 12px;
             box-sizing: border-box;
             display: flex;
@@ -789,7 +914,7 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
             display: flex;
             justify-content: space-between;
             align-items: center;
-            border-bottom: 1px solid rgba(255, 42, 133, 0.35);
+            border-bottom: 1px solid {_hex_to_rgba(c_prim, 0.38)};
             padding-bottom: 6px;
             margin-bottom: 6px;
         }}
@@ -798,14 +923,14 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
             font-weight: 800;
             letter-spacing: 1.1px;
             text-transform: uppercase;
-            background: linear-gradient(90deg, #ff2a85, #ff9e00, #00f0ff);
+            background: linear-gradient(90deg, {c_prim}, {c_acc}, {c_sec});
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
         }}
         .neural-badge {{
-            background: rgba(0, 240, 255, 0.14);
-            border: 1px solid #00f0ff;
-            color: #00f0ff;
+            background: {_hex_to_rgba(c_sec, 0.16)};
+            border: 1px solid {c_sec};
+            color: {c_sec};
             border-radius: 999px;
             padding: 2px 8px;
             font-size: 0.72rem;
@@ -815,9 +940,9 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
             width: 100%;
             height: 215px;
             display: block;
-            background: radial-gradient(circle at 50% 50%, rgba(255, 42, 133, 0.08), rgba(7, 3, 16, 0.88));
-            border-radius: 8px;
-            border: 1px solid rgba(0, 240, 255, 0.25);
+            background: radial-gradient(circle at 50% 50%, {_hex_to_rgba(c_prim, 0.08)}, rgba(7, 3, 16, 0.88));
+            border-radius: {max(4, rad - 4)}px;
+            border: 1px solid {_hex_to_rgba(c_sec, 0.28)};
         }}
         .neural-list {{
             margin-top: 8px;
@@ -1281,138 +1406,149 @@ def import_events_from_csv(
 
 
 # -----------------------------------------------------------------------------
-# CSS STILE GTA VI / VICE CITY HUD + CALENDARIO
+# CSS DINAMICO STILE GTA VI / VICE CITY HUD + CALENDARIO
 # -----------------------------------------------------------------------------
-def inject_gta_vi_css() -> None:
+def inject_gta_vi_css(ui_style: dict | None = None) -> None:
+    st_cfg = get_family_ui_style(ui_style)
+    c_prim = st_cfg["primary_color"]
+    c_sec = st_cfg["secondary_color"]
+    c_acc = st_cfg["accent_color"]
+    glow = st_cfg["glow_intensity"]
+    rad = st_cfg["card_radius"]
+
+    hero_shadow_out = round(28 * glow)
+    hero_shadow_in = round(20 * glow)
+    btn_shadow = round(16 * glow)
+
     st.markdown(
-        """
+        f"""
         <style>
         @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;800;900&family=Oswald:wght@600;700&display=swap');
 
-        :root {
+        :root {{
             --vice-bg: #080510;
             --vice-card: #120b24;
-            --vice-pink: #ff2a85;
-            --vice-cyan: #00f0ff;
-            --vice-gold: #ff9e00;
+            --vice-pink: {c_prim};
+            --vice-cyan: {c_sec};
+            --vice-gold: {c_acc};
             --vice-text: #f8f7ff;
-        }
+        }}
 
-        .stApp {
+        .stApp {{
             background:
-                radial-gradient(circle at 12% 15%, rgba(255, 42, 133, 0.22), transparent 38%),
-                radial-gradient(circle at 88% 18%, rgba(0, 240, 255, 0.18), transparent 40%),
-                radial-gradient(circle at 50% 95%, rgba(255, 158, 0, 0.16), transparent 45%),
+                radial-gradient(circle at 12% 15%, {_hex_to_rgba(c_prim, 0.24 * max(0.2, glow))}, transparent 38%),
+                radial-gradient(circle at 88% 18%, {_hex_to_rgba(c_sec, 0.20 * max(0.2, glow))}, transparent 40%),
+                radial-gradient(circle at 50% 95%, {_hex_to_rgba(c_acc, 0.18 * max(0.2, glow))}, transparent 45%),
                 linear-gradient(160deg, #07040e 0%, #110922 52%, #090613 100%);
             color: var(--vice-text);
             font-family: 'Montserrat', sans-serif;
-        }
+        }}
 
-        section[data-testid="stSidebar"] {
+        section[data-testid="stSidebar"] {{
             background: linear-gradient(180deg, #0d071c 0%, #160c2e 100%);
-            border-right: 2px solid rgba(255, 42, 133, 0.55);
-        }
+            border-right: 2px solid {_hex_to_rgba(c_prim, 0.58)};
+        }}
 
-        h1, h2, h3, .vice-title {
+        h1, h2, h3, .vice-title {{
             font-family: 'Oswald', sans-serif !important;
             text-transform: uppercase;
             letter-spacing: 1.5px;
-        }
+        }}
 
-        .vice-hero {
-            background: linear-gradient(135deg, rgba(255, 42, 133, 0.16), rgba(0, 240, 255, 0.10));
-            border: 1px solid rgba(255, 42, 133, 0.65);
-            box-shadow: 0 0 28px rgba(255, 42, 133, 0.28), inset 0 0 20px rgba(0, 240, 255, 0.10);
-            border-radius: 14px;
+        .vice-hero {{
+            background: linear-gradient(135deg, {_hex_to_rgba(c_prim, 0.17)}, {_hex_to_rgba(c_sec, 0.11)});
+            border: 1px solid {_hex_to_rgba(c_prim, 0.68)};
+            box-shadow: 0 0 {hero_shadow_out}px {_hex_to_rgba(c_prim, min(0.85, 0.30 * glow))}, inset 0 0 {hero_shadow_in}px {_hex_to_rgba(c_sec, min(0.75, 0.12 * glow))};
+            border-radius: {rad + 2}px;
             padding: 24px 28px;
             margin-bottom: 18px;
-        }
+        }}
 
-        .vice-hero-title {
+        .vice-hero-title {{
             font-family: 'Oswald', sans-serif;
             font-size: 2.5rem;
             font-weight: 700;
             line-height: 1.05;
-            background: linear-gradient(90deg, #ff2a85 0%, #ff9e00 50%, #00f0ff 100%);
+            background: linear-gradient(90deg, {c_prim} 0%, {c_acc} 50%, {c_sec} 100%);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             margin: 0;
-        }
+        }}
 
-        .vice-hero-sub {
+        .vice-hero-sub {{
             color: #d6ccf5;
             font-size: 0.96rem;
             margin-top: 6px;
-        }
+        }}
 
-        .mission-card {
+        .mission-card {{
             background: linear-gradient(145deg, rgba(19, 12, 38, 0.96), rgba(11, 7, 24, 0.98));
-            border-left: 5px solid #ff2a85;
-            border-top: 1px solid rgba(0, 240, 255, 0.35);
-            border-right: 1px solid rgba(255, 42, 133, 0.30);
-            border-bottom: 1px solid rgba(255, 158, 0, 0.30);
-            border-radius: 10px;
+            border-left: 5px solid {c_prim};
+            border-top: 1px solid {_hex_to_rgba(c_sec, 0.36)};
+            border-right: 1px solid {_hex_to_rgba(c_prim, 0.32)};
+            border-bottom: 1px solid {_hex_to_rgba(c_acc, 0.32)};
+            border-radius: {max(4, rad - 2)}px;
             padding: 15px 18px;
             margin-bottom: 12px;
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-        }
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 {round(10 * glow)}px {_hex_to_rgba(c_prim, min(0.55, 0.14 * glow))};
+        }}
 
-        .mission-header {
+        .mission-header {{
             display: flex;
             justify-content: space-between;
             align-items: center;
             gap: 10px;
             margin-bottom: 6px;
-        }
+        }}
 
-        .mission-title {
+        .mission-title {{
             font-family: 'Oswald', sans-serif;
             font-size: 1.28rem;
             color: #ffffff;
             letter-spacing: 0.8px;
             text-transform: uppercase;
-        }
+        }}
 
-        .mission-badge {
+        .mission-badge {{
             padding: 3px 10px;
             border-radius: 4px;
             font-size: 0.74rem;
             font-weight: 800;
             text-transform: uppercase;
             letter-spacing: 1px;
-        }
+        }}
 
-        .hud-pill {
+        .hud-pill {{
             display: inline-block;
-            background: rgba(0, 240, 255, 0.12);
-            border: 1px solid rgba(0, 240, 255, 0.5);
-            color: #00f0ff;
+            background: {_hex_to_rgba(c_sec, 0.13)};
+            border: 1px solid {_hex_to_rgba(c_sec, 0.55)};
+            color: {c_sec};
             padding: 2px 9px;
             border-radius: 999px;
             font-size: 0.78rem;
             font-weight: 700;
             margin-right: 6px;
             margin-top: 4px;
-        }
+        }}
 
-        .reminder-alert {
-            background: linear-gradient(90deg, rgba(255, 158, 0, 0.22), rgba(255, 42, 133, 0.22));
-            border: 1px solid #ff9e00;
-            border-radius: 10px;
+        .reminder-alert {{
+            background: linear-gradient(90deg, {_hex_to_rgba(c_acc, 0.24)}, {_hex_to_rgba(c_prim, 0.24)});
+            border: 1px solid {c_acc};
+            border-radius: {max(4, rad - 2)}px;
             padding: 12px 16px;
             margin-bottom: 12px;
             color: #fff6e5;
-        }
+        }}
 
-        .sync-box {
+        .sync-box {{
             background: rgba(15, 9, 31, 0.88);
-            border: 1px solid rgba(0, 240, 255, 0.4);
-            border-radius: 10px;
+            border: 1px solid {_hex_to_rgba(c_sec, 0.45)};
+            border-radius: {max(4, rad - 2)}px;
             padding: 12px 16px;
             margin-top: 8px;
-        }
+        }}
 
-        .fc .fc-event {
+        .fc .fc-event {{
             white-space: normal !important;
             overflow: visible !important;
             height: auto !important;
@@ -1421,33 +1557,31 @@ def inject_gta_vi_css() -> None:
             border-radius: 5px !important;
             font-size: 0.78rem !important;
             font-weight: 700 !important;
-        }
+        }}
         .fc .fc-event-title,
-        .fc .fc-event-time {
+        .fc .fc-event-time {{
             white-space: normal !important;
             overflow-wrap: anywhere !important;
-        }
+        }}
 
         div.stButton > button,
-        div.stDownloadButton > button {
-            background: linear-gradient(90deg, #ff2a85 0%, #ff7b00 100%);
+        div.stDownloadButton > button {{
+            background: linear-gradient(90deg, {c_prim} 0%, {c_acc} 100%);
             color: #ffffff;
             font-family: 'Oswald', sans-serif;
             font-size: 1rem;
             letter-spacing: 1px;
             text-transform: uppercase;
             border: none;
-            border-radius: 8px;
+            border-radius: {max(4, rad - 4)}px;
             padding: 0.5rem 1.15rem;
-            box-shadow: 0 0 16px rgba(255, 42, 133, 0.45);
-        }
+            box-shadow: 0 0 {btn_shadow}px {_hex_to_rgba(c_prim, min(0.85, 0.45 * glow))};
+        }}
         </style>
         """,
         unsafe_allow_html=True,
     )
 
-
-inject_gta_vi_css()
 
 # -----------------------------------------------------------------------------
 # STATO SESSIONE
@@ -1458,6 +1592,8 @@ if "authenticated_family" not in st.session_state:
     st.session_state.authenticated_family = None
 if "active_user" not in st.session_state:
     st.session_state.active_user = "Tutti"
+if "pending_user_switch" not in st.session_state:
+    st.session_state.pending_user_switch = None
 if "selected_calendar_date" not in st.session_state:
     st.session_state.selected_calendar_date = str(date.today())
 if "editing_appointment_key" not in st.session_state:
@@ -1465,6 +1601,13 @@ if "editing_appointment_key" not in st.session_state:
 
 db = st.session_state.db
 families_dict = db.get("families", {})
+
+active_style_source = (
+    families_dict.get(st.session_state.authenticated_family)
+    if st.session_state.authenticated_family in families_dict
+    else DEFAULT_UI_STYLE
+)
+inject_gta_vi_css(active_style_source)
 
 
 # -----------------------------------------------------------------------------
@@ -1784,7 +1927,8 @@ def render_edit_appointment_panel(ap: dict, family_obj: dict, db_ref: dict, edit
 
 
 def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix: str = ""):
-    cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85", "badge": "M"})
+    st_cfg = get_family_ui_style(family_obj)
+    cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": st_cfg["primary_color"], "badge": "M"})
     accent = "#6b7280" if ap.get("completed") else cat_info["color"]
     try:
         date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
@@ -1802,7 +1946,7 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
     if is_online:
         loc_html = "🌐 <strong>Meeting Online</strong>"
         if meeting_link:
-            loc_html += f' &nbsp;|&nbsp; 🔗 <a href="{html.escape(meeting_link)}" target="_blank" style="color:#00f0ff; font-weight:700;">Apri chiamata</a>'
+            loc_html += f' &nbsp;|&nbsp; 🔗 <a href="{html.escape(meeting_link)}" target="_blank" style="color:{st_cfg["secondary_color"]}; font-weight:700;">Apri chiamata</a>'
     else:
         loc_html = f'📍 <strong>{html.escape(str(ap["location"]))}</strong>'
 
@@ -1823,7 +1967,7 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
         f'</div>'
         f'<div>'
         f'<span class="hud-pill">🔔 {html.escape(str(ap["reminder"]))}</span>'
-        f'<span class="hud-pill" style="border-color:#ff2a85; color:#ff85b8;">👥 {html.escape(assigned_str)}</span>'
+        f'<span class="hud-pill" style="border-color:{st_cfg["primary_color"]}; color:{st_cfg["primary_color"]};">👥 {html.escape(assigned_str)}</span>'
         f'{wa_tag}'
         f'</div>'
         f'<div style="margin-top:8px; color:#c8bee6; font-size:0.88rem;">📝 <em>{html.escape(str(notes_text))}</em></div>'
@@ -1870,14 +2014,14 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
 
 
 # =============================================================================
-# 1. HOME / LANDING PAGE (SCELTA FAMIGLIA + PASSWORD)
+# 1. HOME / LANDING PAGE (SCELTA FAMIGLIA + PASSWORD FAMIGLIA O UTENTE)
 # =============================================================================
 if not st.session_state.authenticated_family:
     st.markdown(
         """
         <div class="vice-hero" style="max-width: 760px; margin: 24px auto 20px auto; text-align: center;">
             <div style="color:#00f0ff; font-weight:800; letter-spacing:2px; font-size:0.82rem;">
-                VICE CITY FAMILY NETWORK // HUD v6.0
+                VICE CITY FAMILY NETWORK // HUD v6.2
             </div>
             <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
             <p class="vice-hero-sub">
@@ -1897,7 +2041,8 @@ if not st.session_state.authenticated_family:
             index=0,
         )
 
-        members_list = [m["name"] for m in families_dict[selected_family].get("members", [])]
+        fam_candidate = families_dict[selected_family]
+        members_list = [m["name"] for m in fam_candidate.get("members", [])]
         viewer_options = ["Tutti"] + members_list
         selected_viewer = st.selectbox(
             "👤 Chi sta accedendo? (Filtro promemoria e missioni)",
@@ -1906,23 +2051,31 @@ if not st.session_state.authenticated_family:
         )
 
         password_input = st.text_input(
-            "🔐 Password Famiglia",
+            "🔐 Password Famiglia o Utente",
             type="password",
-            placeholder="Inserisci la password (es. vice2026)",
+            placeholder="Password famiglia (es. vice2026) o password del membro",
         )
 
         if st.button("🌴 ENTRA NEL QUARTIER GENERALE", use_container_width=True):
-            expected_pwd = families_dict[selected_family].get("password", "")
-            if password_input == expected_pwd:
+            fam_ok = verify_password(password_input, fam_candidate.get("password", ""))
+            member_obj = next((m for m in fam_candidate.get("members", []) if m["name"] == selected_viewer), None)
+            member_ok = (
+                verify_password(password_input, member_obj.get("password_hash", ""))
+                if member_obj
+                else False
+            )
+
+            if fam_ok or (selected_viewer != "Tutti" and member_ok):
                 st.session_state.authenticated_family = selected_family
                 st.session_state.active_user = selected_viewer
+                st.session_state.pending_user_switch = None
                 st.rerun()
             else:
-                st.error("Accesso negato: password non corretta per questa famiglia.")
+                st.error("Accesso negato: password non corretta per questa famiglia/utente.")
 
         with st.expander("➕ Crea una nuova Famiglia"):
             new_fam_name = st.text_input("Nome nuova famiglia", placeholder="Es. Famiglia Verdi")
-            new_fam_pwd = st.text_input("Password iniziale", type="password", key="new_fam_pwd")
+            new_fam_pwd = st.text_input("Password famiglia", type="password", key="new_fam_pwd")
             new_fam_tz = st.selectbox(
                 "🕒 Fuso orario famiglia",
                 options=COMMON_TIMEZONES,
@@ -1930,6 +2083,7 @@ if not st.session_state.authenticated_family:
                 key="new_fam_tz",
             )
             first_member = st.text_input("Primo membro (Admin)", placeholder="Es. Luca")
+            first_member_pwd = st.text_input("Password primo membro", type="password", placeholder="Es. luca2026", key="new_first_mpwd")
             first_phone = st.text_input("Telefono WhatsApp (es. 393331234567)", placeholder="393331234567")
             if st.button("Crea Famiglia", use_container_width=True):
                 if not new_fam_name.strip() or not new_fam_pwd.strip() or not first_member.strip():
@@ -1937,31 +2091,23 @@ if not st.session_state.authenticated_family:
                 elif new_fam_name.strip() in families_dict:
                     st.warning("Esiste già una famiglia con questo nome.")
                 else:
-                    init_phone, init_token = get_resolved_wa_credentials({})
-                    families_dict[new_fam_name.strip()] = {
-                        "password": new_fam_pwd.strip(),
-                        "timezone": new_fam_tz,
-                        "timezone_offset_hours": DEFAULT_TZ_OFFSET_HOURS,
-                        "whatsapp_config": {
-                            "phone_number_id": init_phone,
-                            "access_token": init_token,
-                            "api_version": GRAPH_API_VERSION,
-                            "mode": "text",
-                            "template_name": "",
-                            "language_code": "it",
-                        },
-                        "meeting_links": [],
-                        "members": [
+                    m_clean = first_member.strip()
+                    m_pwd_raw = first_member_pwd.strip() or f"{m_clean.lower()}2026"
+                    families_dict[new_fam_name.strip()] = _build_default_family_entry(
+                        password_plain=new_fam_pwd.strip(),
+                        timezone_name=new_fam_tz,
+                        members_seed=[
                             {
-                                "name": first_member.strip(),
+                                "name": m_clean,
                                 "role": "Admin",
                                 "color": "#00f0ff",
-                                "icon": first_member.strip()[0].upper(),
-                                "phone": first_phone.strip(),
+                                "icon": m_clean[0].upper(),
+                                "phone": normalize_phone(first_phone),
+                                "password_hash": hash_password(m_pwd_raw),
                             }
                         ],
-                        "appointments": [],
-                    }
+                        appointments_seed=[],
+                    )
                     save_db(db)
                     st.success(f"Famiglia '{new_fam_name.strip()}' creata! Ora puoi selezionarla qui sopra.")
                     st.rerun()
@@ -1973,8 +2119,13 @@ if not st.session_state.authenticated_family:
 # AREA OPERATIVA POST-ACCESSO
 # =============================================================================
 current_family_name = st.session_state.authenticated_family
+if current_family_name not in families_dict:
+    st.session_state.authenticated_family = None
+    st.rerun()
+
 family_obj = families_dict[current_family_name]
 family_tz_label = format_family_tz_label(family_obj)
+family_ui_style = get_family_ui_style(family_obj)
 members = family_obj.get("members", [])
 member_names = [m["name"] for m in members]
 appointments = family_obj.get("appointments", [])
@@ -1983,21 +2134,58 @@ meeting_links = family_obj.get("meeting_links", [])
 with st.sidebar:
     st.markdown(
         f"""
-        <div style="padding: 10px 4px 14px 4px; border-bottom: 1px solid rgba(0,240,255,0.3);">
-            <div style="color:#ff2a85; font-weight:900; font-size:0.78rem; letter-spacing:1.5px;">QUARTIER GENERALE ATTIVO</div>
+        <div style="padding: 10px 4px 14px 4px; border-bottom: 1px solid {_hex_to_rgba(family_ui_style['secondary_color'], 0.35)};">
+            <div style="color:{family_ui_style['primary_color']}; font-weight:900; font-size:0.78rem; letter-spacing:1.5px;">QUARTIER GENERALE ATTIVO</div>
             <div style="font-family:'Oswald',sans-serif; font-size:1.55rem; color:#fff;">{html.escape(current_family_name)}</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.session_state.active_user = st.selectbox(
-        "👤 Visualizza per utente",
-        options=["Tutti"] + member_names,
-        index=(["Tutti"] + member_names).index(st.session_state.active_user)
-        if st.session_state.active_user in (["Tutti"] + member_names)
-        else 0,
+    viewer_choices = ["Tutti"] + member_names
+    current_viewer_idx = (
+        viewer_choices.index(st.session_state.active_user)
+        if st.session_state.active_user in viewer_choices
+        else 0
     )
+    selected_sidebar_viewer = st.selectbox(
+        "👤 Visualizza per utente",
+        options=viewer_choices,
+        index=current_viewer_idx,
+        key="sidebar_viewer_select",
+    )
+
+    if selected_sidebar_viewer != st.session_state.active_user:
+        if selected_sidebar_viewer == "Tutti":
+            st.session_state.active_user = "Tutti"
+            st.session_state.pending_user_switch = None
+            st.rerun()
+        else:
+            st.session_state.pending_user_switch = selected_sidebar_viewer
+
+    if st.session_state.pending_user_switch and st.session_state.pending_user_switch != st.session_state.active_user:
+        target_uname = st.session_state.pending_user_switch
+        target_m = next((m for m in members if m["name"] == target_uname), None)
+        with st.container(border=True):
+            st.markdown(f"**🔐 Password richiesta per passare a {html.escape(target_uname)}**")
+            switch_pwd = st.text_input(
+                f"Password {target_uname}",
+                type="password",
+                key=f"switch_pwd_input_{target_uname}",
+            )
+            sc1, sc2 = st.columns(2)
+            with sc1:
+                if st.button("Conferma", key="btn_confirm_user_switch", use_container_width=True):
+                    if target_m and verify_password(switch_pwd, target_m.get("password_hash", "")):
+                        st.session_state.active_user = target_uname
+                        st.session_state.pending_user_switch = None
+                        st.rerun()
+                    else:
+                        st.error("Password utente errata.")
+            with sc2:
+                if st.button("Annulla", key="btn_cancel_user_switch", use_container_width=True):
+                    st.session_state.pending_user_switch = None
+                    st.rerun()
 
     nav_page = st.radio(
         "📡 Modalità HUD",
@@ -2016,6 +2204,7 @@ with st.sidebar:
     st.markdown("---")
     if st.button("🚪 Cambia Famiglia / Esci", use_container_width=True):
         st.session_state.authenticated_family = None
+        st.session_state.pending_user_switch = None
         st.session_state.editing_appointment_key = None
         st.rerun()
 
@@ -2025,7 +2214,7 @@ st.markdown(
     <div class="vice-hero">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
             <div>
-                <div style="color:#00f0ff; font-weight:800; font-size:0.8rem; letter-spacing:2px;">
+                <div style="color:{family_ui_style['secondary_color']}; font-weight:800; font-size:0.8rem; letter-spacing:2px;">
                     VICE FAMILY HUD // {html.escape(current_family_name.upper())}
                 </div>
                 <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
@@ -2078,7 +2267,7 @@ if nav_page == "📅 Calendario Mensile":
 
     cal_events = []
     for ap in filtered_appointments:
-        cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85", "badge": "M"})
+        cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": family_ui_style["primary_color"], "badge": "M"})
         ev_color = "#525266" if ap.get("completed") else cat_info["color"]
         online_prefix = "🌐 " if ap.get("is_online") else ""
         cal_events.append(
@@ -2256,7 +2445,7 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
         ).add_to(gta_map)
 
         for ap in geo_items:
-            cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85", "badge": "M"})
+            cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": family_ui_style["primary_color"], "badge": "M"})
             marker_color = "#6b7280" if ap.get("completed") else cat_info["color"]
             badge_char = "✓" if ap.get("completed") else cat_info["badge"]
             try:
@@ -2278,7 +2467,7 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
                     🔔 Promemoria: <b>{ap['reminder']}</b><br>
                     👥 Per: <b>{', '.join(ap.get('assigned_to', []))}</b>
                 </div>
-                <div style="margin-top:6px; padding-top:6px; border-top:1px solid #3c226b; font-size:11px; color:#ffbe4f;">
+                <div style="margin-top:6px; padding-top:6px; border-top:1px solid #3c226b; font-size:11px; color:{family_ui_style['accent_color']};">
                     📝 {ap.get('notes') or 'Nessuna nota aggiuntiva'}
                 </div>
             </div>
@@ -2289,7 +2478,7 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
                 width: 36px; height: 36px;
                 background: radial-gradient(circle at 30% 30%, #241047, #090414);
                 border: 3px solid {marker_color};
-                box-shadow: 0 0 16px {marker_color}, 0 0 6px #00f0ff66;
+                box-shadow: 0 0 {round(16 * family_ui_style['glow_intensity'])}px {marker_color}, 0 0 6px {_hex_to_rgba(family_ui_style['secondary_color'], 0.4)};
                 border-radius: 50%;
                 color: #ffffff;
                 text-shadow: 0 0 8px {marker_color};
@@ -2348,16 +2537,16 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
                 height: 100%;
                 background: #090414;
                 overflow: hidden;
-                border-radius: 12px;
+                border-radius: {family_ui_style['card_radius']}px;
             }}
             .leaflet-tile-pane {{
                 filter: invert(100%) hue-rotate(255deg) saturate(195%) brightness(92%) contrast(116%);
             }}
             .leaflet-container {{
                 background: #0d051c !important;
-                border: 2px solid #ff2a85;
-                box-shadow: 0 0 22px rgba(255, 42, 133, 0.35), inset 0 0 18px rgba(0, 240, 255, 0.16);
-                border-radius: 12px;
+                border: 2px solid {family_ui_style['primary_color']};
+                box-shadow: 0 0 {round(22 * family_ui_style['glow_intensity'])}px {_hex_to_rgba(family_ui_style['primary_color'], min(0.85, 0.35 * family_ui_style['glow_intensity']))}, inset 0 0 {round(18 * family_ui_style['glow_intensity'])}px {_hex_to_rgba(family_ui_style['secondary_color'], min(0.75, 0.16 * family_ui_style['glow_intensity']))};
+                border-radius: {family_ui_style['card_radius']}px;
                 box-sizing: border-box;
             }}
         </style>
@@ -2372,6 +2561,7 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
             render_neural_map_box(
                 online_items=online_visible_appointments,
                 members_list=members,
+                ui_style=family_ui_style,
                 height=450,
             )
 
@@ -2626,19 +2816,21 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
 
 
 # =============================================================================
-# PAGINA 3: PANNELLO ADMIN (FUSO ORARIO, PASSWORD, MEMBRI, LINK, WA & GITHUB)
+# PAGINA 3: PANNELLO ADMIN (FUSO ORARIO, PASSWORD, MEMBRI, APP, LINK, WA & GH)
 # =============================================================================
 elif nav_page == "⚙️ Impostazioni Famiglia & Password":
     st.subheader(f"⚙️ Pannello Admin — {current_family_name}")
 
-    tab_tz, tab_pwd, tab_members, tab_links, tab_wa, tab_gh = st.tabs(
+    tab_tz, tab_pwd, tab_members, tab_app, tab_links, tab_wa, tab_gh, tab_fams = st.tabs(
         [
             "🕒 Fuso Orario",
-            "🔐 Cambio Password Home",
+            "🔐 Password Famiglia & Utenti",
             "👥 Membri & Telefoni",
+            "🎨 APP (Grafica & Glow)",
             "🔗 Link Meeting Online",
             "📲 WhatsApp Cloud API",
             "☁️ Sincronizza GitHub",
+            "🏠 Famiglie",
         ]
     )
 
@@ -2688,22 +2880,41 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                 st.error(f"Fuso orario '{target_tz}' non valido. Usa un nome IANA valido (es. Europe/Rome, America/New_York).")
 
     with tab_pwd:
-        st.markdown("Modifica la password richiesta nella Home per accedere ai dati di questa famiglia.")
-        old_pwd = st.text_input("Password attuale", type="password")
-        new_pwd1 = st.text_input("Nuova password", type="password")
-        new_pwd2 = st.text_input("Conferma nuova password", type="password")
+        st.markdown("### 🔐 Cambia Password Famiglia")
+        old_pwd = st.text_input("Password famiglia attuale", type="password", key="admin_old_fpwd")
+        new_pwd1 = st.text_input("Nuova password famiglia", type="password", key="admin_new_fpwd1")
+        new_pwd2 = st.text_input("Conferma nuova password famiglia", type="password", key="admin_new_fpwd2")
 
         if st.button("Aggiorna Password Famiglia"):
-            if old_pwd != family_obj.get("password"):
-                st.error("La password attuale non è corretta.")
+            if not verify_password(old_pwd, family_obj.get("password", "")):
+                st.error("La password famiglia attuale non è corretta.")
             elif len(new_pwd1.strip()) < 4:
                 st.warning("Scegli una nuova password di almeno 4 caratteri.")
             elif new_pwd1 != new_pwd2:
                 st.error("Le due nuove password non coincidono.")
             else:
-                family_obj["password"] = new_pwd1.strip()
+                family_obj["password"] = hash_password(new_pwd1.strip())
                 save_db(db)
-                st.success("Password aggiornata con successo!")
+                st.success("Password famiglia aggiornata con successo!")
+
+        st.markdown("---")
+        st.markdown("### 👤 Imposta / Cambia Password Individuale Utente")
+        st.caption("Ogni membro usa la propria password quando si passa a quel profilo dalla barra laterale.")
+        if member_names:
+            target_m_pwd_name = st.selectbox("Seleziona membro", options=member_names, key="admin_mpwd_user")
+            new_mpwd1 = st.text_input("Nuova password utente", type="password", key="admin_mpwd_1")
+            new_mpwd2 = st.text_input("Conferma nuova password utente", type="password", key="admin_mpwd_2")
+            if st.button("💾 Aggiorna Password Utente"):
+                if len(new_mpwd1.strip()) < 4:
+                    st.warning("Scegli una password utente di almeno 4 caratteri.")
+                elif new_mpwd1 != new_mpwd2:
+                    st.error("Le due password utente non coincidono.")
+                else:
+                    m_obj = next((m for m in members if m["name"] == target_m_pwd_name), None)
+                    if m_obj is not None:
+                        m_obj["password_hash"] = hash_password(new_mpwd1.strip())
+                        save_db(db)
+                        st.success(f"Password aggiornata per {target_m_pwd_name}!")
 
     with tab_members:
         st.markdown("Gestisci gli utenti registrati e i relativi numeri WhatsApp (formato internazionale senza `+`, es. `393331234567`).")
@@ -2737,31 +2948,94 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
         with c_m4:
             add_color = st.color_picker("Colore", "#00f0ff")
 
+        add_member_pwd = st.text_input(
+            "Password personale nuovo membro (se vuoto: `<nome>2026`)",
+            type="password",
+            key="add_member_pwd_input",
+        )
+
         if st.button("➕ Aggiungi Membro alla Famiglia"):
             if not add_name.strip():
                 st.warning("Inserisci un nome valido.")
             elif add_name.strip() in member_names:
                 st.warning("Questo membro è già registrato.")
             else:
+                clean_n = add_name.strip()
+                raw_mp = add_member_pwd.strip() or f"{clean_n.lower().replace(' ', '')}2026"
                 family_obj["members"].append(
                     {
-                        "name": add_name.strip(),
+                        "name": clean_n,
                         "role": add_role,
                         "color": add_color,
-                        "icon": add_name.strip()[0].upper(),
+                        "icon": clean_n[0].upper(),
                         "phone": normalize_phone(add_phone),
+                        "password_hash": hash_password(raw_mp),
                     }
                 )
                 save_db(db)
-                st.success(f"{add_name.strip()} aggiunto alla famiglia!")
+                st.success(f"{clean_n} aggiunto alla famiglia!")
                 st.rerun()
 
         if len(members) > 1:
             rem_member = st.selectbox("Rimuovi membro", options=member_names, key="rem_mem_sel")
             if st.button("🗑️ Rimuovi Membro Selezionato"):
                 family_obj["members"] = [m for m in members if m["name"] != rem_member]
+                if st.session_state.active_user == rem_member:
+                    st.session_state.active_user = "Tutti"
                 save_db(db)
                 st.success(f"{rem_member} rimosso.")
+                st.rerun()
+
+    with tab_app:
+        st.markdown(
+            "Personalizza l'aspetto visivo dell'**APP** per questa famiglia: colori neon, **intensità del glow** e arrotondamento card."
+        )
+        g_col1, g_col2, g_col3 = st.columns(3)
+        with g_col1:
+            ui_prim = st.color_picker("Colore Neon Primario", value=family_ui_style["primary_color"], key="ui_pick_prim")
+        with g_col2:
+            ui_sec = st.color_picker("Colore Neon Secondario", value=family_ui_style["secondary_color"], key="ui_pick_sec")
+        with g_col3:
+            ui_acc = st.color_picker("Colore Accento / Tramonto", value=family_ui_style["accent_color"], key="ui_pick_acc")
+
+        s_col1, s_col2 = st.columns(2)
+        with s_col1:
+            ui_glow = st.slider(
+                "✨ Intensità del Glow",
+                min_value=0.0,
+                max_value=2.5,
+                value=float(family_ui_style["glow_intensity"]),
+                step=0.1,
+                key="ui_slider_glow",
+            )
+        with s_col2:
+            ui_radius = st.slider(
+                "⬜ Arrotondamento Card & Pannelli (px)",
+                min_value=2,
+                max_value=28,
+                value=int(family_ui_style["card_radius"]),
+                step=1,
+                key="ui_slider_radius",
+            )
+
+        b_ui1, b_ui2 = st.columns(2)
+        with b_ui1:
+            if st.button("💾 Salva Grafica APP", use_container_width=True):
+                family_obj["ui_style"] = {
+                    "primary_color": ui_prim,
+                    "secondary_color": ui_sec,
+                    "accent_color": ui_acc,
+                    "glow_intensity": float(ui_glow),
+                    "card_radius": int(ui_radius),
+                }
+                save_db(db)
+                st.success("Impostazioni grafiche salvate!")
+                st.rerun()
+        with b_ui2:
+            if st.button("↩️ Ripristina Default Vice City", use_container_width=True):
+                family_obj["ui_style"] = dict(DEFAULT_UI_STYLE)
+                save_db(db)
+                st.success("Stile predefinito ripristinato!")
                 st.rerun()
 
     with tab_links:
@@ -2970,7 +3244,7 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
         st.markdown(
             f"""
             <div class="sync-box">
-                <div style="color:#00f0ff; font-weight:800; font-size:0.85rem; text-transform:uppercase; letter-spacing:1px;">
+                <div style="color:{family_ui_style['secondary_color']}; font-weight:800; font-size:0.85rem; text-transform:uppercase; letter-spacing:1px;">
                     🕒 Stato Ultima Sincronizzazione
                 </div>
                 <div style="margin-top:6px; font-size:0.95rem; color:#ffffff;">
@@ -2983,3 +3257,50 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
             """,
             unsafe_allow_html=True,
         )
+
+    with tab_fams:
+        st.markdown("### 🏠 Gestione & Eliminazione Famiglie")
+        all_fam_names = list(families_dict.keys())
+        fam_summary_rows = [
+            {
+                "Famiglia": fn,
+                "Membri": len(families_dict[fn].get("members", [])),
+                "Missioni": len(families_dict[fn].get("appointments", [])),
+                "Fuso Orario": format_family_tz_label(families_dict[fn]),
+            }
+            for fn in all_fam_names
+        ]
+        st.dataframe(pd.DataFrame(fam_summary_rows), use_container_width=True, hide_index=True)
+
+        st.markdown("---")
+        st.markdown("#### 🗑️ Elimina una Famiglia")
+        st.warning("L'eliminazione rimuove definitivamente la famiglia, i suoi membri e le sue missioni dal database.")
+        fam_to_delete = st.selectbox("Seleziona famiglia da eliminare", options=all_fam_names, key="del_fam_select")
+        del_fam_pwd = st.text_input(
+            f"Conferma password di '{fam_to_delete}'",
+            type="password",
+            key="del_fam_pwd_confirm",
+        )
+        del_fam_ack = st.checkbox("Confermo di voler eliminare definitivamente questa famiglia", key="del_fam_ack")
+
+        if st.button("🗑️ ELIMINA FAMIGLIA DEFINITIVAMENTE", key="btn_delete_family"):
+            target_fam_obj = families_dict.get(fam_to_delete)
+            if not target_fam_obj:
+                st.error("Famiglia non trovata.")
+            elif not verify_password(del_fam_pwd, target_fam_obj.get("password", "")):
+                st.error("Password della famiglia non corretta.")
+            elif not del_fam_ack:
+                st.warning("Spunta la casella di conferma prima di eliminare.")
+            else:
+                was_current = (fam_to_delete == current_family_name)
+                del families_dict[fam_to_delete]
+                if not families_dict:
+                    families_dict["Famiglia Rossi"] = _build_default_family_entry("vice2026")
+                save_db(db)
+                st.session_state.editing_appointment_key = None
+                st.session_state.pending_user_switch = None
+                if was_current:
+                    st.session_state.authenticated_family = None
+                    st.session_state.active_user = "Tutti"
+                st.success(f"Famiglia '{fam_to_delete}' eliminata.")
+                st.rerun()
