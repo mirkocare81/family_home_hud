@@ -34,7 +34,7 @@ from whatsapp_cloud import (
 # CONFIGURAZIONE PAGINA
 # -----------------------------------------------------------------------------
 st.set_page_config(
-    page_title="VICE FAMILY // Agenda & Missioni",
+    page_title="FAMILY HUB // Le Missioni",
     page_icon="🌴",
     layout="wide",
     initial_sidebar_state="expanded",
