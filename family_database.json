@@ -224,6 +224,26 @@
           "notes": "",
           "completed": false,
           "wa_last_sent": ""
+        },
+        {
+          "id": "MIS-A8E2EC",
+          "title": "Cena aziendale Mirko",
+          "category": "Famiglia",
+          "date": "2026-12-11",
+          "start_time": "19:30",
+          "end_time": "23:59",
+          "location": "Via Cogozzo di Sotto, 12, 25081 Bedizzole",
+          "lat": 45.5096545,
+          "lon": 10.4351708,
+          "is_online": false,
+          "meeting_link": "",
+          "reminder": "30 minuti prima",
+          "assigned_to": [
+            "Mirko"
+          ],
+          "notes": "",
+          "completed": false,
+          "wa_last_sent": ""
         }
       ]
     }
