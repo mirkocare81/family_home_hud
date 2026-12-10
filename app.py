@@ -44,6 +44,7 @@ JSON_DB_PATH = "family_database.json"
 SQLITE_DB_PATH = "family_database.sqlite"
 GITHUB_SYNC_INTERVAL_SEC = 120  # Ogni 2 minuti
 DEFAULT_TIMEZONE = "Europe/Rome"
+DEFAULT_TZ_OFFSET_HOURS = 0
 
 COMMON_TIMEZONES = [
     "Europe/Rome",
@@ -147,8 +148,33 @@ def get_family_zoneinfo(family_obj: dict | None) -> ZoneInfo:
     return ZoneInfo(get_family_timezone_name(family_obj))
 
 
+def get_family_tz_offset_hours(family_obj: dict | None) -> int:
+    if isinstance(family_obj, dict):
+        raw = family_obj.get("timezone_offset_hours", DEFAULT_TZ_OFFSET_HOURS)
+        try:
+            val = int(raw)
+            return max(-12, min(14, val))
+        except (TypeError, ValueError):
+            pass
+    return DEFAULT_TZ_OFFSET_HOURS
+
+
+def format_family_tz_label(family_obj: dict | None) -> str:
+    tz_name = get_family_timezone_name(family_obj)
+    offset = get_family_tz_offset_hours(family_obj)
+    if offset > 0:
+        return f"{tz_name} ({offset:+d}h)"
+    if offset < 0:
+        return f"{tz_name} ({offset:+d}h)"
+    return tz_name
+
+
 def family_now(family_obj: dict | None) -> datetime:
-    return datetime.now(get_family_zoneinfo(family_obj)).replace(tzinfo=None)
+    base_dt = datetime.now(get_family_zoneinfo(family_obj)).replace(tzinfo=None)
+    offset = get_family_tz_offset_hours(family_obj)
+    if offset:
+        base_dt = base_dt + timedelta(hours=offset)
+    return base_dt
 
 
 # -----------------------------------------------------------------------------
@@ -297,6 +323,7 @@ def default_db() -> dict:
             "Famiglia Rossi": {
                 "password": "vice2026",
                 "timezone": DEFAULT_TIMEZONE,
+                "timezone_offset_hours": DEFAULT_TZ_OFFSET_HOURS,
                 "whatsapp_config": {
                     "phone_number_id": default_wa_phone,
                     "access_token": default_wa_token,
@@ -443,6 +470,7 @@ def _normalize_db_structure(data: dict) -> dict:
 
     for _, fam in data.get("families", {}).items():
         fam["timezone"] = get_family_timezone_name(fam)
+        fam["timezone_offset_hours"] = get_family_tz_offset_hours(fam)
         wa_saved = fam.get("whatsapp_config") or {}
         res_phone, res_token = get_resolved_wa_credentials(wa_saved)
         fam["whatsapp_config"] = {
@@ -1453,7 +1481,7 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
     mode = wa_cfg.get("mode", "text")
     template_name = wa_cfg.get("template_name", "")
     lang_code = wa_cfg.get("language_code", "it")
-    tz_label = get_family_timezone_name(family_obj)
+    tz_label = format_family_tz_label(family_obj)
 
     try:
         date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
@@ -1749,7 +1777,7 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
         if ap.get("wa_last_sent")
         else ""
     )
-    tz_label = get_family_timezone_name(family_obj)
+    tz_label = format_family_tz_label(family_obj)
     is_online = bool(ap.get("is_online"))
     meeting_link = str(ap.get("meeting_link") or "").strip()
     if is_online:
@@ -1894,6 +1922,7 @@ if not st.session_state.authenticated_family:
                     families_dict[new_fam_name.strip()] = {
                         "password": new_fam_pwd.strip(),
                         "timezone": new_fam_tz,
+                        "timezone_offset_hours": DEFAULT_TZ_OFFSET_HOURS,
                         "whatsapp_config": {
                             "phone_number_id": init_phone,
                             "access_token": init_token,
@@ -1926,7 +1955,7 @@ if not st.session_state.authenticated_family:
 # =============================================================================
 current_family_name = st.session_state.authenticated_family
 family_obj = families_dict[current_family_name]
-family_tz_name = get_family_timezone_name(family_obj)
+family_tz_label = format_family_tz_label(family_obj)
 members = family_obj.get("members", [])
 member_names = [m["name"] for m in members]
 appointments = family_obj.get("appointments", [])
@@ -1983,7 +2012,7 @@ st.markdown(
                 <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
             </div>
             <div style="text-align:right;">
-                <span class="hud-pill">🕒 {html.escape(family_tz_name)}</span>
+                <span class="hud-pill">🕒 {html.escape(family_tz_label)}</span>
                 <span class="hud-pill">👤 Utente: {html.escape(st.session_state.active_user)}</span>
                 <span class="hud-pill">📌 Missioni: {len(appointments)}</span>
             </div>
@@ -2006,7 +2035,7 @@ if active_reminders:
             f"""
             <div class="reminder-alert">
                 🔔 <strong>PROMEMORIA MISSIONE ({html.escape(str(ap['reminder']).upper())}):</strong>
-                <b>{html.escape(str(ap['title']))}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{html.escape(str(ap['start_time']))}</b> ({html.escape(family_tz_name)})
+                <b>{html.escape(str(ap['title']))}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{html.escape(str(ap['start_time']))}</b> ({html.escape(family_tz_label)})
                 presso <b>{html.escape(str(place_info))}</b> (Per: {html.escape(', '.join(ap.get('assigned_to', [])))})
             </div>
             """,
@@ -2535,9 +2564,10 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
 
     with tab_tz:
         st.markdown(
-            "Imposta il **fuso orario** (IANA timezone) per questa famiglia: viene usato per il calcolo dei promemoria e mostrato sugli eventi."
+            "Imposta il **fuso orario** (IANA timezone) e, se necessario, una **compensazione manuale in ore** per questa famiglia."
         )
         curr_tz = get_family_timezone_name(family_obj)
+        curr_offset = get_family_tz_offset_hours(family_obj)
         tz_choices = list(COMMON_TIMEZONES)
         if curr_tz not in tz_choices:
             tz_choices.insert(0, curr_tz)
@@ -2554,14 +2584,25 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
             placeholder="Es. Europe/Vienna oppure Asia/Dubai",
             key="admin_tz_custom",
         )
+        offset_options = list(range(-4, 5))
+        sel_offset = st.selectbox(
+            "Compensazione manuale in ore (es. +1 se l'orario risulta un'ora indietro)",
+            options=offset_options,
+            index=offset_options.index(curr_offset) if curr_offset in offset_options else 4,
+            format_func=lambda x: f"{x:+d} ore" if x != 0 else "0 ore (nessuna compensazione)",
+            key="admin_tz_offset",
+        )
+
+        st.caption(f"Ora attuale calcolata per la famiglia: **{family_now(family_obj).strftime('%d/%m/%Y %H:%M:%S')}**")
 
         if st.button("💾 Salva Fuso Orario"):
             target_tz = custom_tz.strip() or sel_tz
             try:
                 ZoneInfo(target_tz)
                 family_obj["timezone"] = target_tz
+                family_obj["timezone_offset_hours"] = int(sel_offset)
                 save_db(db)
-                st.success(f"Fuso orario impostato su '{target_tz}'.")
+                st.success(f"Fuso orario aggiornato su '{format_family_tz_label(family_obj)}'.")
                 st.rerun()
             except Exception:
                 st.error(f"Fuso orario '{target_tz}' non valido. Usa un nome IANA valido (es. Europe/Rome, America/New_York).")
