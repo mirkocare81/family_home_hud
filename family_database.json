@@ -265,7 +265,7 @@
       "timezone_offset_hours": 0,
       "ui_style": {
         "primary_color": "#ff2a85",
-        "secondary_color": "#00f0ff",
+        "secondary_color": "#0081ff",
         "accent_color": "#ff9e00",
         "glow_intensity": 1.0,
         "card_radius": 12
