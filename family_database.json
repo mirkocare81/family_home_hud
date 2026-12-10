@@ -143,6 +143,49 @@
         "language_code": "it"
       },
       "meeting_links": []
+    },
+    "Famiglia Carè/Bonomini": {
+      "password": "Family2026",
+      "whatsapp_config": {
+        "phone_number_id": "123456789012345",
+        "access_token": "",
+        "api_version": "v27.0",
+        "mode": "text",
+        "template_name": "",
+        "language_code": "it"
+      },
+      "meeting_links": [],
+      "members": [
+        {
+          "name": "Mirko",
+          "role": "Admin",
+          "color": "#00f0ff",
+          "icon": "M",
+          "phone": "393348856125"
+        }
+      ],
+      "appointments": [
+        {
+          "id": "MIS-01BA9C",
+          "title": "Pediatra Giulia",
+          "category": "Salute",
+          "date": "2026-12-10",
+          "start_time": "18:00",
+          "end_time": "18:30",
+          "location": "Piazza del Comune 9 - 25080 Prevalle",
+          "lat": 45.5451176,
+          "lon": 10.4184675,
+          "is_online": false,
+          "meeting_link": "",
+          "reminder": "30 minuti prima",
+          "assigned_to": [
+            "Mirko"
+          ],
+          "notes": "",
+          "completed": false,
+          "wa_last_sent": ""
+        }
+      ]
     }
   },
   "github_sync": {
