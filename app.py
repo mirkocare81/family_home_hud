@@ -1,9 +1,7 @@
 import base64
 import csv
-import html
 import io
 import json
-import math
 import os
 import sqlite3
 import threading
@@ -533,236 +531,6 @@ def geocode_address(address: str):
     except (GeocoderTimedOut, GeocoderServiceError, Exception):
         pass
     return None, None
-
-
-# -----------------------------------------------------------------------------
-# MAPPA NEURALE RIEPILOGO MEETING ONLINE
-# -----------------------------------------------------------------------------
-def render_neural_map_box(online_items: list[dict], members_list: list[dict], height: int = 450) -> None:
-    """Mostra un grafo neurale SVG/HTML con i meeting online e i membri assegnati."""
-    member_color_map = {m.get("name"): m.get("color", "#00f0ff") for m in members_list}
-
-    svg_w = 520
-    svg_h = 330
-    hub_x, hub_y = 95, svg_h / 2.0
-
-    count = len(online_items)
-    meeting_nodes = []
-    for idx, ap in enumerate(online_items):
-        if count == 1:
-            ny = svg_h / 2.0
-        else:
-            margin_y = 46.0
-            usable_h = svg_h - 2 * margin_y
-            ny = margin_y + (usable_h * idx / (count - 1))
-        nx = 295.0
-        cat_color = "#6b7280" if ap.get("completed") else CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#00f0ff"})["color"]
-        meeting_nodes.append({
-            "ap": ap,
-            "x": nx,
-            "y": ny,
-            "color": cat_color,
-        })
-
-    # Raccogli membri unici assegnati ai meeting online
-    assigned_members_ordered = []
-    for m in meeting_nodes:
-        for person in m["ap"].get("assigned_to", []):
-            if person not in assigned_members_ordered:
-                assigned_members_ordered.append(person)
-
-    member_nodes = []
-    m_count = len(assigned_members_ordered)
-    for m_idx, person in enumerate(assigned_members_ordered):
-        if m_count == 1:
-            my = svg_h / 2.0
-        else:
-            m_margin = 42.0
-            m_usable = svg_h - 2 * m_margin
-            my = m_margin + (m_usable * m_idx / (m_count - 1))
-        mx = 458.0
-        member_nodes.append({
-            "name": person,
-            "x": mx,
-            "y": my,
-            "color": member_color_map.get(person, "#00f0ff"),
-        })
-
-    member_pos_map = {mn["name"]: (mn["x"], mn["y"], mn["color"]) for mn in member_nodes}
-
-    edges_svg = []
-    for mn in meeting_nodes:
-        # Connessione Hub -> Meeting
-        c1x = (hub_x + mn["x"]) / 2.0
-        path_d = f"M {hub_x:.1f} {hub_y:.1f} C {c1x:.1f} {hub_y:.1f}, {c1x:.1f} {mn['y']:.1f}, {mn['x']:.1f} {mn['y']:.1f}"
-        edges_svg.append(
-            f'<path d="{path_d}" fill="none" stroke="{mn["color"]}" stroke-width="2.2" stroke-opacity="0.72" />'
-        )
-        # Connessioni Meeting -> Membri assegnati
-        for person in mn["ap"].get("assigned_to", []):
-            if person in member_pos_map:
-                px, py, pcol = member_pos_map[person]
-                c2x = (mn["x"] + px) / 2.0
-                p2_d = f"M {mn['x']:.1f} {mn['y']:.1f} C {c2x:.1f} {mn['y']:.1f}, {c2x:.1f} {py:.1f}, {px:.1f} {py:.1f}"
-                edges_svg.append(
-                    f'<path d="{p2_d}" fill="none" stroke="{pcol}" stroke-width="1.6" stroke-dasharray="4,3" stroke-opacity="0.75" />'
-                )
-
-    nodes_svg = []
-    # Nodo centrale ONLINE HUB
-    nodes_svg.append(
-        f'<g>'
-        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="32" fill="#140b29" stroke="#00f0ff" stroke-width="3" />'
-        f'<text x="{hub_x:.1f}" y="{hub_y - 3:.1f}" text-anchor="middle" fill="#00f0ff" font-size="10" font-weight="bold">ONLINE</text>'
-        f'<text x="{hub_x:.1f}" y="{hub_y + 10:.1f}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="bold">HUB ({count})</text>'
-        f'</g>'
-    )
-
-    for mn in meeting_nodes:
-        ap = mn["ap"]
-        short_title = html.escape(str(ap.get("title", "Meeting"))[:18])
-        time_tag = html.escape(f"{ap.get('date', '')[5:]} {ap.get('start_time', '')}")
-        nodes_svg.append(
-            f'<g>'
-            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="18" fill="#0d071c" stroke="{mn["color"]}" stroke-width="2.6" />'
-            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="6" fill="{mn["color"]}" />'
-            f'<text x="{mn["x"]:.1f}" y="{mn["y"] - 23:.1f}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="bold">{short_title}</text>'
-            f'<text x="{mn["x"]:.1f}" y="{mn["y"] + 31:.1f}" text-anchor="middle" fill="#b8addb" font-size="9">{time_tag}</text>'
-            f'</g>'
-        )
-
-    for mem in member_nodes:
-        p_esc = html.escape(mem["name"][:12])
-        nodes_svg.append(
-            f'<g>'
-            f'<circle cx="{mem["x"]:.1f}" cy="{mem["y"]:.1f}" r="14" fill="#120b24" stroke="{mem["color"]}" stroke-width="2" />'
-            f'<text x="{mem["x"]:.1f}" y="{mem["y"] + 26:.1f}" text-anchor="middle" fill="{mem["color"]}" font-size="9.5" font-weight="bold">{p_esc}</text>'
-            f'</g>'
-        )
-
-    # Riepilogo testuale compatto sotto il grafo neurale
-    summary_cards_html = []
-    if not online_items:
-        summary_cards_html.append(
-            '<div style="color:#b8addb; font-size:0.84rem; padding:10px; text-align:center;">'
-            'Nessun meeting online attivo in questo filtro. Attiva <b>🌐 Meeting online</b> quando crei un evento.'
-            '</div>'
-        )
-    else:
-        for ap in online_items:
-            try:
-                d_it = datetime.strptime(ap.get("date", ""), "%Y-%m-%d").strftime("%d/%m/%Y")
-            except Exception:
-                d_it = ap.get("date", "")
-            t_esc = html.escape(ap.get("title", ""))
-            lnk = str(ap.get("meeting_link") or "").strip()
-            lnk_html = (
-                f'<a href="{html.escape(lnk)}" target="_blank" style="color:#00f0ff; text-decoration:none; font-weight:700;">🔗 Apri call</a>'
-                if lnk
-                else '<span style="color:#9ca3af;">Senza link</span>'
-            )
-            who_esc = html.escape(", ".join(ap.get("assigned_to", [])))
-            summary_cards_html.append(
-                f'<div style="background:rgba(255,255,255,0.03); border:1px solid rgba(0,240,255,0.22); '
-                f'border-radius:8px; padding:7px 10px; margin-bottom:6px; font-size:0.82rem;">'
-                f'<div style="display:flex; justify-content:space-between; gap:6px;">'
-                f'<b style="color:#fff;">🌐 {t_esc}</b>'
-                f'{lnk_html}'
-                f'</div>'
-                f'<div style="color:#cfc6eb; font-size:0.76rem; margin-top:2px;">'
-                f'{d_it} · {html.escape(ap.get("start_time", ""))}-{html.escape(ap.get("end_time", ""))} · 👥 {who_esc}'
-                f'</div>'
-                f'</div>'
-            )
-
-    full_html = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-    <meta charset="utf-8">
-    <style>
-        html, body {{
-            margin: 0;
-            padding: 0;
-            background: #0c0719;
-            color: #f8f7ff;
-            font-family: 'Segoe UI', Arial, sans-serif;
-            height: 100%;
-            box-sizing: border-box;
-        }}
-        .neural-panel {{
-            height: 100%;
-            background: radial-gradient(circle at 20% 25%, rgba(0, 240, 255, 0.12), transparent 45%),
-                        radial-gradient(circle at 85% 75%, rgba(255, 42, 133, 0.14), transparent 50%),
-                        #0c0719;
-            border: 2px solid #00f0ff;
-            border-radius: 12px;
-            padding: 10px 12px;
-            box-sizing: border-box;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            overflow-y: auto;
-        }}
-        .neural-header {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1px solid rgba(0, 240, 255, 0.25);
-            padding-bottom: 6px;
-            margin-bottom: 6px;
-        }}
-        .neural-title {{
-            font-size: 0.85rem;
-            font-weight: 800;
-            letter-spacing: 1px;
-            text-transform: uppercase;
-            color: #00f0ff;
-        }}
-        .neural-badge {{
-            background: rgba(255, 42, 133, 0.2);
-            border: 1px solid #ff2a85;
-            color: #ff85b8;
-            border-radius: 999px;
-            padding: 2px 8px;
-            font-size: 0.72rem;
-            font-weight: 700;
-        }}
-        svg.neural-svg {{
-            width: 100%;
-            height: 215px;
-            display: block;
-            background: rgba(8, 5, 16, 0.55);
-            border-radius: 8px;
-            border: 1px solid rgba(255, 255, 255, 0.08);
-        }}
-        .neural-list {{
-            margin-top: 8px;
-            max-height: 165px;
-            overflow-y: auto;
-        }}
-    </style>
-    </head>
-    <body>
-        <div class="neural-panel">
-            <div>
-                <div class="neural-header">
-                    <span class="neural-title">🧠 Mappa Neurale // Meeting Online</span>
-                    <span class="neural-badge">{count} ATTIVI</span>
-                </div>
-                <svg class="neural-svg" viewBox="0 0 {svg_w} {svg_h}" preserveAspectRatio="xMidYMid meet">
-                    {''.join(edges_svg)}
-                    {''.join(nodes_svg)}
-                </svg>
-            </div>
-            <div class="neural-list">
-                {''.join(summary_cards_html)}
-            </div>
-        </div>
-    </body>
-    </html>
-    """
-    components.html(full_html, height=height, scrolling=False)
 
 
 # -----------------------------------------------------------------------------
@@ -1505,9 +1273,9 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
     if is_online:
         loc_html = "🌐 <strong>Meeting Online</strong>"
         if meeting_link:
-            loc_html += f' &nbsp;|&nbsp; 🔗 <a href="{html.escape(meeting_link)}" target="_blank" style="color:#00f0ff; font-weight:700;">Apri chiamata</a>'
+            loc_html += f' &nbsp;|&nbsp; 🔗 <a href="{meeting_link}" target="_blank" style="color:#00f0ff; font-weight:700;">Apri chiamata</a>'
     else:
-        loc_html = f'📍 <strong>{html.escape(str(ap["location"]))}</strong>'
+        loc_html = f'📍 <strong>{ap["location"]}</strong>'
 
     assigned_str = ", ".join(ap.get("assigned_to", []))
     notes_text = ap.get("notes") or "Nessuna nota."
@@ -1516,20 +1284,20 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
     card_html = (
         f'<div class="mission-card" style="border-left-color: {accent}; opacity: {opacity_val};">'
         f'<div class="mission-header">'
-        f'<div class="mission-title">[{cat_info["badge"]}] {html.escape(str(ap["title"]))}</div>'
-        f'<span class="mission-badge" style="background:{accent}22; color:{accent}; border:1px solid {accent};">{html.escape(status_label)}</span>'
+        f'<div class="mission-title">[{cat_info["badge"]}] {ap["title"]}</div>'
+        f'<span class="mission-badge" style="background:{accent}22; color:{accent}; border:1px solid {accent};">{status_label}</span>'
         f'</div>'
         f'<div style="color:#e5defa; font-size:0.92rem; margin-bottom:6px;">'
         f'📅 <strong>{date_it}</strong> &nbsp;|&nbsp; '
-        f'⏰ <strong>{html.escape(str(ap["start_time"]))} - {html.escape(str(ap["end_time"]))}</strong> &nbsp;|&nbsp; '
+        f'⏰ <strong>{ap["start_time"]} - {ap["end_time"]}</strong> &nbsp;|&nbsp; '
         f'{loc_html}'
         f'</div>'
         f'<div>'
-        f'<span class="hud-pill">🔔 {html.escape(str(ap["reminder"]))}</span>'
-        f'<span class="hud-pill" style="border-color:#ff2a85; color:#ff85b8;">👥 {html.escape(assigned_str)}</span>'
+        f'<span class="hud-pill">🔔 {ap["reminder"]}</span>'
+        f'<span class="hud-pill" style="border-color:#ff2a85; color:#ff85b8;">👥 {assigned_str}</span>'
         f'{wa_tag}'
         f'</div>'
-        f'<div style="margin-top:8px; color:#c8bee6; font-size:0.88rem;">📝 <em>{html.escape(str(notes_text))}</em></div>'
+        f'<div style="margin-top:8px; color:#c8bee6; font-size:0.88rem;">📝 <em>{notes_text}</em></div>'
         f'</div>'
     )
     st.markdown(card_html, unsafe_allow_html=True)
@@ -1666,7 +1434,7 @@ with st.sidebar:
         f"""
         <div style="padding: 10px 4px 14px 4px; border-bottom: 1px solid rgba(0,240,255,0.3);">
             <div style="color:#ff2a85; font-weight:900; font-size:0.78rem; letter-spacing:1.5px;">QUARTIER GENERALE ATTIVO</div>
-            <div style="font-family:'Oswald',sans-serif; font-size:1.55rem; color:#fff;">{html.escape(current_family_name)}</div>
+            <div style="font-family:'Oswald',sans-serif; font-size:1.55rem; color:#fff;">{current_family_name}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1706,12 +1474,12 @@ st.markdown(
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
             <div>
                 <div style="color:#00f0ff; font-weight:800; font-size:0.8rem; letter-spacing:2px;">
-                    VICE FAMILY HUD // {html.escape(current_family_name.upper())}
+                    VICE FAMILY HUD // {current_family_name.upper()}
                 </div>
                 <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
             </div>
             <div style="text-align:right;">
-                <span class="hud-pill">👤 Utente: {html.escape(st.session_state.active_user)}</span>
+                <span class="hud-pill">👤 Utente: {st.session_state.active_user}</span>
                 <span class="hud-pill">📌 Missioni: {len(appointments)}</span>
             </div>
         </div>
@@ -1732,9 +1500,9 @@ if active_reminders:
         st.markdown(
             f"""
             <div class="reminder-alert">
-                🔔 <strong>PROMEMORIA MISSIONE ({html.escape(str(ap['reminder']).upper())}):</strong>
-                <b>{html.escape(str(ap['title']))}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{html.escape(str(ap['start_time']))}</b>
-                presso <b>{html.escape(str(place_info))}</b> (Per: {html.escape(', '.join(ap.get('assigned_to', [])))})
+                🔔 <strong>PROMEMORIA MISSIONE ({ap['reminder'].upper()}):</strong>
+                <b>{ap['title']}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{ap['start_time']}</b>
+                presso <b>{place_info}</b> (Per: {', '.join(ap.get('assigned_to', []))})
             </div>
             """,
             unsafe_allow_html=True,
@@ -1834,7 +1602,7 @@ if nav_page == "📅 Calendario Mensile":
 
 
 # =============================================================================
-# PAGINA 1: MAPPA MISSIONI GTA + MAPPA NEURALE ONLINE + LISTA + EXPORT
+# PAGINA 1: MAPPA MISSIONI GTA + LISTA APPUNTAMENTI + EXPORT EXCEL/PDF
 # =============================================================================
 elif nav_page == "🗺️ Mappa Missioni & Lista":
     col_filter1, col_filter2 = st.columns([2, 1])
@@ -1851,12 +1619,9 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
     visible_appointments = [
         ap for ap in filtered_appointments if show_completed or not ap.get("completed")
     ]
-    online_visible_appointments = [
-        ap for ap in visible_appointments if bool(ap.get("is_online"))
-    ]
 
     if view_mode in ["Mappa + Lista", "Solo Mappa GTA"]:
-        st.subheader("🗺️ Radar Missioni & 🧠 Mappa Neurale Meeting Online")
+        st.subheader("🗺️ Radar & Mappa Missioni")
 
         geo_items = [
             ap
@@ -1982,16 +1747,7 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
         </style>
         {map_html}
         """
-
-        col_map_left, col_neural_right = st.columns([1.45, 1.0], gap="medium")
-        with col_map_left:
-            components.html(dark_gta_wrapper, height=450, scrolling=False)
-        with col_neural_right:
-            render_neural_map_box(
-                online_items=online_visible_appointments,
-                members_list=members,
-                height=450,
-            )
+        components.html(dark_gta_wrapper, height=450, scrolling=False)
 
     if view_mode in ["Mappa + Lista", "Solo Lista"]:
         st.subheader("📋 Registro Missioni della Famiglia")
@@ -2292,4 +2048,266 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                 placeholder="393331234567",
                 key="edit_phone_val",
             )
-            if st.button("💾 Sal
+            if st.button("💾 Salva Telefono Membro"):
+                current_m["phone"] = normalize_phone(updated_phone)
+                save_db(db)
+                st.success(f"Telefono aggiornato per {edit_m_name}.")
+                st.rerun()
+
+        st.markdown("---")
+        c_m1, c_m2, c_m3, c_m4 = st.columns([2, 1, 1.5, 0.8])
+        with c_m1:
+            add_name = st.text_input("Nome nuovo membro", placeholder="Es. Nonna Maria")
+        with c_m2:
+            add_role = st.selectbox("Ruolo", ["Membro", "Admin"])
+        with c_m3:
+            add_phone = st.text_input("Telefono WA", placeholder="393331234567")
+        with c_m4:
+            add_color = st.color_picker("Colore", "#00f0ff")
+
+        if st.button("➕ Aggiungi Membro alla Famiglia"):
+            if not add_name.strip():
+                st.warning("Inserisci un nome valido.")
+            elif add_name.strip() in member_names:
+                st.warning("Questo membro è già registrato.")
+            else:
+                family_obj["members"].append(
+                    {
+                        "name": add_name.strip(),
+                        "role": add_role,
+                        "color": add_color,
+                        "icon": add_name.strip()[0].upper(),
+                        "phone": normalize_phone(add_phone),
+                    }
+                )
+                save_db(db)
+                st.success(f"{add_name.strip()} aggiunto alla famiglia!")
+                st.rerun()
+
+        if len(members) > 1:
+            rem_member = st.selectbox("Rimuovi membro", options=member_names, key="rem_mem_sel")
+            if st.button("🗑️ Rimuovi Membro Selezionato"):
+                family_obj["members"] = [m for m in members if m["name"] != rem_member]
+                save_db(db)
+                st.success(f"{rem_member} rimosso.")
+                st.rerun()
+
+    with tab_links:
+        st.markdown(
+            "Gestisci l'elenco dei **link per meeting online** (Google Meet, Zoom, Teams, ecc.) da selezionare rapidamente quando crei un evento online."
+        )
+
+        if meeting_links:
+            df_links = pd.DataFrame(meeting_links)
+            df_links.columns = ["Etichetta", "Link Chiamata"]
+            st.dataframe(df_links, use_container_width=True, hide_index=True)
+
+            link_labels_list = [f"{idx + 1}. {item['label']} — {item['url']}" for idx, item in enumerate(meeting_links)]
+            del_link_sel = st.selectbox("Rimuovi un link dall'elenco", options=link_labels_list, key="del_meeting_link_sel")
+            if st.button("🗑️ Elimina Link Selezionato"):
+                del_idx = link_labels_list.index(del_link_sel)
+                family_obj["meeting_links"].pop(del_idx)
+                save_db(db)
+                st.success("Link rimosso dall'elenco.")
+                st.rerun()
+        else:
+            st.info("Nessun link salvato al momento. Aggiungine uno singolarmente o carica un file CSV qui sotto.")
+
+        st.markdown("---")
+        st.markdown("### ➕ Aggiungi Link Singolo")
+        l_col1, l_col2 = st.columns([1.2, 2.3])
+        with l_col1:
+            new_link_label = st.text_input("Etichetta / Nome call", placeholder="Es. Meet Pediatra")
+        with l_col2:
+            new_link_url = st.text_input("URL chiamata *", placeholder="https://meet.google.com/...")
+
+        if st.button("💾 Salva Link Singolo"):
+            u_clean = new_link_url.strip()
+            lbl_clean = new_link_label.strip() or u_clean
+            if not u_clean:
+                st.warning("Inserisci l'URL del meeting.")
+            elif not (u_clean.startswith("http://") or u_clean.startswith("https://")):
+                st.warning("Il link deve iniziare con http:// o https://.")
+            else:
+                family_obj.setdefault("meeting_links", []).append({"label": lbl_clean, "url": u_clean})
+                save_db(db)
+                st.success(f"Link '{lbl_clean}' aggiunto!")
+                st.rerun()
+
+        st.markdown("---")
+        st.markdown("### 📥 Importa Elenco Link da File CSV")
+        links_tpl_bytes = generate_meeting_links_csv_template_bytes()
+        st.download_button(
+            label="⬇️ Scarica Template CSV Link",
+            data=links_tpl_bytes,
+            file_name="template_link_meeting.csv",
+            mime="text/csv",
+        )
+        uploaded_links_csv = st.file_uploader("Carica CSV link meeting", type=["csv"], key="upload_links_csv")
+        if uploaded_links_csv is not None:
+            if st.button("📥 Importa Link dal CSV", use_container_width=True):
+                added_n, link_errs = import_meeting_links_from_csv(uploaded_links_csv, family_obj)
+                if added_n > 0:
+                    save_db(db)
+                    st.success(f"Importati {added_n} nuovi link meeting!")
+                for e in link_errs:
+                    st.warning(e)
+                if added_n > 0:
+                    st.rerun()
+
+    with tab_wa:
+        st.markdown(
+            "Configura **Meta WhatsApp Cloud API**. Per sicurezza, il token non viene salvato in chiaro in `family_database.json`: "
+            "imposta `WA_ACCESS_TOKEN` e `WA_PHONE_NUMBER_ID` in variabili d'ambiente o `st.secrets` (oppure inseriscili qui per la sessione attiva)."
+        )
+        wa_cfg = family_obj.get("whatsapp_config", {})
+        env_phone, env_token = get_resolved_wa_credentials(wa_cfg)
+
+        wa_phone_id = st.text_input(
+            "Phone Number ID",
+            value=env_phone,
+            placeholder="Es. 123456789012345",
+        )
+        wa_token = st.text_input(
+            "Access Token (letto da ambiente/secrets o sessione; non salvato nel JSON)",
+            value=env_token,
+            type="password",
+            placeholder="EAAG...",
+        )
+        c_wa1, c_wa2 = st.columns(2)
+        with c_wa1:
+            wa_mode = st.selectbox(
+                "Modalità messaggio",
+                options=["text", "template"],
+                index=0 if wa_cfg.get("mode", "text") == "text" else 1,
+                help="'text' invia testo libero (richiede finestra 24h aperta); 'template' usa un modello approvato da Meta.",
+            )
+        with c_wa2:
+            wa_version = st.text_input(
+                "Graph API Version",
+                value=wa_cfg.get("api_version", GRAPH_API_VERSION),
+            )
+
+        c_tpl1, c_tpl2 = st.columns(2)
+        with c_tpl1:
+            wa_tpl_name = st.text_input(
+                "Nome Template (se modalità = template)",
+                value=wa_cfg.get("template_name", ""),
+                placeholder="Es. promemoria_missione",
+            )
+        with c_tpl2:
+            wa_lang = st.text_input(
+                "Codice lingua Template",
+                value=wa_cfg.get("language_code", "it"),
+            )
+
+        if st.button("💾 Salva Configurazione WhatsApp Cloud API"):
+            family_obj["whatsapp_config"] = {
+                "phone_number_id": wa_phone_id.strip(),
+                "access_token": wa_token.strip(),
+                "api_version": wa_version.strip() or GRAPH_API_VERSION,
+                "mode": wa_mode,
+                "template_name": wa_tpl_name.strip(),
+                "language_code": wa_lang.strip() or "it",
+            }
+            save_db(db)
+            st.success("Configurazione salvata (il token resta in memoria/ambiente e non viene scritto nel JSON).")
+
+    with tab_gh:
+        st.markdown(
+            "Sincronizza **`family_database.json`** su GitHub manualmente o in automatico in background **ogni 2 minuti**. "
+            "I token vengono esclusi automaticamente dal file JSON per evitare blocchi di GitHub Secret Scanning."
+        )
+        gh_cfg = db.setdefault("github_sync", default_github_config())
+        resolved_gh_token = get_resolved_github_token(gh_cfg)
+
+        c_g1, c_g2 = st.columns(2)
+        with c_g1:
+            gh_enabled = st.checkbox("Abilita sincronizzazione GitHub", value=bool(gh_cfg.get("enabled", False)))
+        with c_g2:
+            gh_auto = st.checkbox(
+                "Sincronizzazione automatica in background ogni 2 minuti",
+                value=bool(gh_cfg.get("auto_sync_enabled", True)),
+            )
+
+        gh_token = st.text_input(
+            "GitHub Personal Access Token (letto da secrets/ambiente o sessione; non salvato nel JSON)",
+            value=resolved_gh_token,
+            type="password",
+            placeholder="github_pat_...",
+        )
+
+        c_r1, c_r2 = st.columns(2)
+        with c_r1:
+            gh_owner = st.text_input("Owner (utente o organizzazione)", value=gh_cfg.get("owner", ""), placeholder="es. mirko-dev")
+        with c_r2:
+            gh_repo = st.text_input("Repository", value=gh_cfg.get("repo", ""), placeholder="es. family_home_hud")
+
+        c_p1, c_p2 = st.columns(2)
+        with c_p1:
+            gh_path = st.text_input("Percorso file nel repo", value=gh_cfg.get("path", JSON_DB_PATH))
+        with c_p2:
+            gh_branch = st.text_input("Branch", value=gh_cfg.get("branch", "main"))
+
+        btn_save_gh, btn_sync_now = st.columns([1.3, 1.4])
+        with btn_save_gh:
+            if st.button("💾 Salva Impostazioni GitHub", use_container_width=True):
+                gh_cfg.update(
+                    {
+                        "enabled": gh_enabled,
+                        "auto_sync_enabled": gh_auto,
+                        "token": gh_token.strip(),
+                        "owner": gh_owner.strip(),
+                        "repo": gh_repo.strip(),
+                        "path": gh_path.strip() or JSON_DB_PATH,
+                        "branch": gh_branch.strip() or "main",
+                    }
+                )
+                save_db(db)
+                st.success("Impostazioni GitHub salvate (senza token nel JSON su disco).")
+
+        with btn_sync_now:
+            sync_clicked = st.button("☁️ Sincronizza family_database.json su GitHub", use_container_width=True)
+
+        if sync_clicked:
+            gh_cfg.update(
+                {
+                    "enabled": True,
+                    "auto_sync_enabled": gh_auto,
+                    "token": gh_token.strip(),
+                    "owner": gh_owner.strip(),
+                    "repo": gh_repo.strip(),
+                    "path": gh_path.strip() or JSON_DB_PATH,
+                    "branch": gh_branch.strip() or "main",
+                }
+            )
+            save_db(db)
+            with st.spinner("Sincronizzazione di family_database.json su GitHub in corso..."):
+                ok, detail = push_json_to_github(gh_cfg, mode="manuale")
+            record_github_sync_result("manuale", ok, detail)
+            if ok:
+                st.success(f"Sincronizzazione completata: {detail}")
+            else:
+                st.error(f"Sincronizzazione non riuscita: {detail}")
+            st.rerun()
+
+        last_sync_dt = gh_cfg.get("last_sync") or "Mai eseguita"
+        last_sync_mode = gh_cfg.get("last_sync_mode") or "-"
+        last_sync_status = gh_cfg.get("last_sync_status") or "In attesa"
+
+        st.markdown(
+            f"""
+            <div class="sync-box">
+                <div style="color:#00f0ff; font-weight:800; font-size:0.85rem; text-transform:uppercase; letter-spacing:1px;">
+                    🕒 Stato Ultima Sincronizzazione
+                </div>
+                <div style="margin-top:6px; font-size:0.95rem; color:#ffffff;">
+                    <b>Data e ora:</b> {last_sync_dt} &nbsp;|&nbsp; <b>Modalità:</b> {last_sync_mode}
+                </div>
+                <div style="margin-top:4px; font-size:0.86rem; color:#d6ccf5;">
+                    <b>Esito:</b> {last_sync_status}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
