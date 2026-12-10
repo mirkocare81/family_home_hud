@@ -1860,7 +1860,7 @@ if not st.session_state.authenticated_family:
             <div style="color:#00f0ff; font-weight:800; letter-spacing:2px; font-size:0.82rem;">
                 VICE CITY FAMILY NETWORK // HUD v6.0
             </div>
-            <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
+            <h1 class="vice-hero-title">FAMILY HUB // LE MISSIONI</h1>
             <p class="vice-hero-sub">
                 Seleziona la tua famiglia, inserisci il codice di accesso e gestisci appuntamenti, promemoria, calendario, mappa e WhatsApp Cloud API.
             </p>
