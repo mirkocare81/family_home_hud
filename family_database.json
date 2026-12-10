@@ -52,6 +52,27 @@
           "notes": "Portare tessera sanitaria e radiografia precedente.",
           "completed": false,
           "wa_last_sent": ""
+        },
+        {
+          "id": "MIS-341840",
+          "title": "Cena dai nonni",
+          "category": "Evento / Tempo Libero",
+          "date": "2026-12-10",
+          "start_time": "20:00",
+          "end_time": "22:00",
+          "location": "Via Inga, 15 - 25077 Roè Volciano",
+          "lat": 45.6207873,
+          "lon": 10.5050918,
+          "reminder": "1 ora prima",
+          "assigned_to": [
+            "Mirko",
+            "Elena",
+            "Leo",
+            "Sofia"
+          ],
+          "notes": "Porta regalo Zia Erika",
+          "completed": false,
+          "wa_last_sent": ""
         }
       ],
       "whatsapp_config": {
@@ -100,7 +121,7 @@
     "repo": "family_home_hud",
     "path": "family_database.json",
     "branch": "main",
-    "last_sync": "10/12/2026 07:53:19",
+    "last_sync": "10/12/2026 07:55:19",
     "last_sync_mode": "automatica (2 min)",
     "last_sync_status": "ERRORE — Configura Token, Owner e Repo GitHub."
   }
