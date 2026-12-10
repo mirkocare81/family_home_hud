@@ -9,6 +9,7 @@ import threading
 import time as pytime
 import uuid
 from datetime import datetime, date, time, timedelta
+from zoneinfo import ZoneInfo
 
 import folium
 import pandas as pd
@@ -42,6 +43,22 @@ st.set_page_config(
 JSON_DB_PATH = "family_database.json"
 SQLITE_DB_PATH = "family_database.sqlite"
 GITHUB_SYNC_INTERVAL_SEC = 120  # Ogni 2 minuti
+DEFAULT_TIMEZONE = "Europe/Rome"
+
+COMMON_TIMEZONES = [
+    "Europe/Rome",
+    "Europe/London",
+    "Europe/Berlin",
+    "Europe/Paris",
+    "Europe/Madrid",
+    "Europe/Zurich",
+    "America/New_York",
+    "America/Chicago",
+    "America/Los_Angeles",
+    "America/Sao_Paulo",
+    "Asia/Tokyo",
+    "UTC",
+]
 
 REMINDER_OPTIONS = [
     "Nessun promemoria",
@@ -109,6 +126,29 @@ CSV_TEMPLATE_COLUMNS = [
 ]
 
 DB_IO_LOCK = threading.Lock()
+
+
+# -----------------------------------------------------------------------------
+# HELPER FUSO ORARIO FAMIGLIA
+# -----------------------------------------------------------------------------
+def get_family_timezone_name(family_obj: dict | None) -> str:
+    if isinstance(family_obj, dict):
+        tz_val = str(family_obj.get("timezone") or "").strip()
+        if tz_val:
+            try:
+                ZoneInfo(tz_val)
+                return tz_val
+            except Exception:
+                pass
+    return DEFAULT_TIMEZONE
+
+
+def get_family_zoneinfo(family_obj: dict | None) -> ZoneInfo:
+    return ZoneInfo(get_family_timezone_name(family_obj))
+
+
+def family_now(family_obj: dict | None) -> datetime:
+    return datetime.now(get_family_zoneinfo(family_obj)).replace(tzinfo=None)
 
 
 # -----------------------------------------------------------------------------
@@ -256,6 +296,7 @@ def default_db() -> dict:
         "families": {
             "Famiglia Rossi": {
                 "password": "vice2026",
+                "timezone": DEFAULT_TIMEZONE,
                 "whatsapp_config": {
                     "phone_number_id": default_wa_phone,
                     "access_token": default_wa_token,
@@ -401,6 +442,7 @@ def _normalize_db_structure(data: dict) -> dict:
     data["github_sync"] = merged_gh
 
     for _, fam in data.get("families", {}).items():
+        fam["timezone"] = get_family_timezone_name(fam)
         wa_saved = fam.get("whatsapp_config") or {}
         res_phone, res_token = get_resolved_wa_credentials(wa_saved)
         fam["whatsapp_config"] = {
@@ -1381,8 +1423,8 @@ families_dict = db.get("families", {})
 # -----------------------------------------------------------------------------
 # HELPER PROMEMORIA, WHATSAPP, MODIFICA & CARD APPUNTAMENTO
 # -----------------------------------------------------------------------------
-def get_active_reminders(appointments: list, user_filter: str) -> list:
-    now = datetime.now()
+def get_active_reminders(appointments: list, user_filter: str, family_obj: dict | None = None) -> list:
+    now = family_now(family_obj)
     triggered = []
     for ap in appointments:
         if ap.get("completed"):
@@ -1411,6 +1453,7 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
     mode = wa_cfg.get("mode", "text")
     template_name = wa_cfg.get("template_name", "")
     lang_code = wa_cfg.get("language_code", "it")
+    tz_label = get_family_timezone_name(family_obj)
 
     try:
         date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
@@ -1443,7 +1486,7 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
             params = [
                 member_name,
                 ap.get("title", ""),
-                f"{date_it} {ap.get('start_time', '')}-{ap.get('end_time', '')}",
+                f"{date_it} {ap.get('start_time', '')}-{ap.get('end_time', '')} ({tz_label})",
                 template_place,
                 ap.get("reminder", ""),
             ]
@@ -1462,7 +1505,7 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
                 f"Ciao {member_name}, appuntamento assegnato:\n"
                 f"• *Evento:* {ap.get('title')}\n"
                 f"• *Data:* {date_it}\n"
-                f"• *Orario:* {ap.get('start_time')} - {ap.get('end_time')}\n"
+                f"• *Orario:* {ap.get('start_time')} - {ap.get('end_time')} ({tz_label})\n"
                 f"• *Luogo/Call:* {place_line}\n"
                 f"• *Promemoria:* {ap.get('reminder')}\n"
                 f"• *Note:* {ap.get('notes') or 'Nessuna'}"
@@ -1478,7 +1521,7 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
         results.append((member_name, ok, info))
 
     if any(r[1] for r in results):
-        ap["wa_last_sent"] = datetime.now().strftime("%d/%m/%Y %H:%M")
+        ap["wa_last_sent"] = family_now(family_obj).strftime("%d/%m/%Y %H:%M")
 
     return results
 
@@ -1706,6 +1749,7 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
         if ap.get("wa_last_sent")
         else ""
     )
+    tz_label = get_family_timezone_name(family_obj)
     is_online = bool(ap.get("is_online"))
     meeting_link = str(ap.get("meeting_link") or "").strip()
     if is_online:
@@ -1727,7 +1771,7 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
         f'</div>'
         f'<div style="color:#e5defa; font-size:0.92rem; margin-bottom:6px;">'
         f'📅 <strong>{date_it}</strong> &nbsp;|&nbsp; '
-        f'⏰ <strong>{html.escape(str(ap["start_time"]))} - {html.escape(str(ap["end_time"]))}</strong> &nbsp;|&nbsp; '
+        f'⏰ <strong>{html.escape(str(ap["start_time"]))} - {html.escape(str(ap["end_time"]))}</strong> ({html.escape(tz_label)}) &nbsp;|&nbsp; '
         f'{loc_html}'
         f'</div>'
         f'<div>'
@@ -1832,6 +1876,12 @@ if not st.session_state.authenticated_family:
         with st.expander("➕ Crea una nuova Famiglia"):
             new_fam_name = st.text_input("Nome nuova famiglia", placeholder="Es. Famiglia Verdi")
             new_fam_pwd = st.text_input("Password iniziale", type="password", key="new_fam_pwd")
+            new_fam_tz = st.selectbox(
+                "🕒 Fuso orario famiglia",
+                options=COMMON_TIMEZONES,
+                index=0,
+                key="new_fam_tz",
+            )
             first_member = st.text_input("Primo membro (Admin)", placeholder="Es. Luca")
             first_phone = st.text_input("Telefono WhatsApp (es. 393331234567)", placeholder="393331234567")
             if st.button("Crea Famiglia", use_container_width=True):
@@ -1843,6 +1893,7 @@ if not st.session_state.authenticated_family:
                     init_phone, init_token = get_resolved_wa_credentials({})
                     families_dict[new_fam_name.strip()] = {
                         "password": new_fam_pwd.strip(),
+                        "timezone": new_fam_tz,
                         "whatsapp_config": {
                             "phone_number_id": init_phone,
                             "access_token": init_token,
@@ -1875,6 +1926,7 @@ if not st.session_state.authenticated_family:
 # =============================================================================
 current_family_name = st.session_state.authenticated_family
 family_obj = families_dict[current_family_name]
+family_tz_name = get_family_timezone_name(family_obj)
 members = family_obj.get("members", [])
 member_names = [m["name"] for m in members]
 appointments = family_obj.get("appointments", [])
@@ -1931,6 +1983,7 @@ st.markdown(
                 <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
             </div>
             <div style="text-align:right;">
+                <span class="hud-pill">🕒 {html.escape(family_tz_name)}</span>
                 <span class="hud-pill">👤 Utente: {html.escape(st.session_state.active_user)}</span>
                 <span class="hud-pill">📌 Missioni: {len(appointments)}</span>
             </div>
@@ -1941,7 +1994,7 @@ st.markdown(
 )
 
 # Banner promemoria attivi
-active_reminders = get_active_reminders(appointments, st.session_state.active_user)
+active_reminders = get_active_reminders(appointments, st.session_state.active_user, family_obj)
 if active_reminders:
     for ap, start_dt in active_reminders:
         place_info = (
@@ -1953,7 +2006,7 @@ if active_reminders:
             f"""
             <div class="reminder-alert">
                 🔔 <strong>PROMEMORIA MISSIONE ({html.escape(str(ap['reminder']).upper())}):</strong>
-                <b>{html.escape(str(ap['title']))}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{html.escape(str(ap['start_time']))}</b>
+                <b>{html.escape(str(ap['title']))}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{html.escape(str(ap['start_time']))}</b> ({html.escape(family_tz_name)})
                 presso <b>{html.escape(str(place_info))}</b> (Per: {html.escape(', '.join(ap.get('assigned_to', [])))})
             </div>
             """,
@@ -2464,13 +2517,14 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
 
 
 # =============================================================================
-# PAGINA 3: PANNELLO ADMIN (PASSWORD, MEMBRI, LINK MEETING, WHATSAPP & GITHUB)
+# PAGINA 3: PANNELLO ADMIN (FUSO ORARIO, PASSWORD, MEMBRI, LINK, WA & GITHUB)
 # =============================================================================
 elif nav_page == "⚙️ Impostazioni Famiglia & Password":
     st.subheader(f"⚙️ Pannello Admin — {current_family_name}")
 
-    tab_pwd, tab_members, tab_links, tab_wa, tab_gh = st.tabs(
+    tab_tz, tab_pwd, tab_members, tab_links, tab_wa, tab_gh = st.tabs(
         [
+            "🕒 Fuso Orario",
             "🔐 Cambio Password Home",
             "👥 Membri & Telefoni",
             "🔗 Link Meeting Online",
@@ -2478,6 +2532,39 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
             "☁️ Sincronizza GitHub",
         ]
     )
+
+    with tab_tz:
+        st.markdown(
+            "Imposta il **fuso orario** (IANA timezone) per questa famiglia: viene usato per il calcolo dei promemoria e mostrato sugli eventi."
+        )
+        curr_tz = get_family_timezone_name(family_obj)
+        tz_choices = list(COMMON_TIMEZONES)
+        if curr_tz not in tz_choices:
+            tz_choices.insert(0, curr_tz)
+
+        sel_tz = st.selectbox(
+            "Seleziona fuso orario",
+            options=tz_choices,
+            index=tz_choices.index(curr_tz),
+            key="admin_tz_select",
+        )
+        custom_tz = st.text_input(
+            "Oppure inserisci un fuso orario IANA personalizzato (opzionale)",
+            value="",
+            placeholder="Es. Europe/Vienna oppure Asia/Dubai",
+            key="admin_tz_custom",
+        )
+
+        if st.button("💾 Salva Fuso Orario"):
+            target_tz = custom_tz.strip() or sel_tz
+            try:
+                ZoneInfo(target_tz)
+                family_obj["timezone"] = target_tz
+                save_db(db)
+                st.success(f"Fuso orario impostato su '{target_tz}'.")
+                st.rerun()
+            except Exception:
+                st.error(f"Fuso orario '{target_tz}' non valido. Usa un nome IANA valido (es. Europe/Rome, America/New_York).")
 
     with tab_pwd:
         st.markdown("Modifica la password richiesta nella Home per accedere ai dati di questa famiglia.")
