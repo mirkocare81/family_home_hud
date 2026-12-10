@@ -91,28 +91,75 @@ DB_IO_LOCK = threading.Lock()
 
 
 # -----------------------------------------------------------------------------
-# CONFIGURAZIONE GITHUB & SINCRONIZZAZIONE (MANUALE + BACKGROUND 2 MIN)
+# LETTURA SEGRETI (ST.SECRETS / AMBIENTE) & SANITIZZAZIONE JSON
 # -----------------------------------------------------------------------------
-def _secret_or_env(key: str, default: str = "") -> str:
+def _read_secret(section: str, key: str, env_keys: list[str] | None = None, default: str = "") -> str:
     try:
-        if "github_sync" in st.secrets and key in st.secrets["github_sync"]:
-            return str(st.secrets["github_sync"][key] or "")
+        if section and section in st.secrets and key in st.secrets[section]:
+            val = str(st.secrets[section][key] or "").strip()
+            if val:
+                return val
         if key in st.secrets:
-            return str(st.secrets[key] or "")
+            val = str(st.secrets[key] or "").strip()
+            if val:
+                return val
     except Exception:
         pass
-    return str(os.environ.get(key, default) or "")
+
+    for ek in (env_keys or []):
+        val = str(os.environ.get(ek, "") or "").strip()
+        if val:
+            return val
+    return default
 
 
+def get_resolved_github_token(gh_cfg: dict | None = None) -> str:
+    sec_tok = _read_secret("github_sync", "token", ["GITHUB_TOKEN", "GH_TOKEN"], "")
+    if sec_tok:
+        return sec_tok
+    if isinstance(gh_cfg, dict):
+        return str(gh_cfg.get("token") or "").strip()
+    return ""
+
+
+def get_resolved_wa_credentials(wa_cfg: dict | None = None) -> tuple[str, str]:
+    phone_id = _read_secret("whatsapp", "phone_number_id", ["WA_PHONE_NUMBER_ID"], "")
+    if not phone_id and isinstance(wa_cfg, dict):
+        phone_id = str(wa_cfg.get("phone_number_id") or "").strip()
+
+    token = _read_secret("whatsapp", "access_token", ["WA_ACCESS_TOKEN"], "")
+    if not token and isinstance(wa_cfg, dict):
+        token = str(wa_cfg.get("access_token") or "").strip()
+
+    return phone_id, token
+
+
+def _sanitize_secrets_for_disk(data: dict) -> dict:
+    """Rimuove token sensibili in chiaro prima di scrivere su disco o sincronizzare su GitHub."""
+    clean = json.loads(json.dumps(data, ensure_ascii=False))
+    gh = clean.get("github_sync")
+    if isinstance(gh, dict):
+        gh["token"] = ""
+    for _, fam in clean.get("families", {}).items():
+        wa = fam.get("whatsapp_config")
+        if isinstance(wa, dict):
+            wa["access_token"] = ""
+    return clean
+
+
+# -----------------------------------------------------------------------------
+# CONFIGURAZIONE GITHUB & SINCRONIZZAZIONE (MANUALE + BACKGROUND 2 MIN)
+# -----------------------------------------------------------------------------
 def default_github_config() -> dict:
+    resolved_token = get_resolved_github_token({})
     return {
-        "enabled": bool(_secret_or_env("token") or _secret_or_env("GITHUB_TOKEN")),
+        "enabled": bool(resolved_token),
         "auto_sync_enabled": True,
-        "token": _secret_or_env("token") or _secret_or_env("GITHUB_TOKEN"),
-        "owner": _secret_or_env("owner") or _secret_or_env("GITHUB_OWNER"),
-        "repo": _secret_or_env("repo") or _secret_or_env("GITHUB_REPO"),
-        "path": _secret_or_env("path") or _secret_or_env("GITHUB_PATH", JSON_DB_PATH) or JSON_DB_PATH,
-        "branch": _secret_or_env("branch") or _secret_or_env("GITHUB_BRANCH", "main") or "main",
+        "token": resolved_token,
+        "owner": _read_secret("github_sync", "owner", ["GITHUB_OWNER"], ""),
+        "repo": _read_secret("github_sync", "repo", ["GITHUB_REPO"], ""),
+        "path": _read_secret("github_sync", "path", ["GITHUB_PATH"], JSON_DB_PATH) or JSON_DB_PATH,
+        "branch": _read_secret("github_sync", "branch", ["GITHUB_BRANCH"], "main") or "main",
         "last_sync": "",
         "last_sync_mode": "",
         "last_sync_status": "",
@@ -120,21 +167,24 @@ def default_github_config() -> dict:
 
 
 def push_json_to_github(gh_cfg: dict, mode: str = "manuale") -> tuple[bool, str]:
-    """Carica o aggiorna family_database.json su GitHub via Contents API."""
-    token = (gh_cfg.get("token") or "").strip()
+    """Carica o aggiorna family_database.json (senza token in chiaro) su GitHub."""
+    token = get_resolved_github_token(gh_cfg)
     owner = (gh_cfg.get("owner") or "").strip()
     repo = (gh_cfg.get("repo") or "").strip()
     path = (gh_cfg.get("path") or JSON_DB_PATH).strip().lstrip("/")
     branch = (gh_cfg.get("branch") or "main").strip() or "main"
 
     if not token or not owner or not repo:
-        return False, "Configura Token, Owner e Repo GitHub."
+        return False, "Configura Token GitHub (in ambiente/secrets o pannello), Owner e Repo."
 
     with DB_IO_LOCK:
         if not os.path.exists(JSON_DB_PATH):
             return False, f"File locale {JSON_DB_PATH} non trovato."
         with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
-            raw_content = f.read()
+            disk_obj = json.load(f)
+
+    sanitized_obj = _sanitize_secrets_for_disk(disk_obj)
+    raw_content = json.dumps(sanitized_obj, indent=2, ensure_ascii=False)
 
     api_url = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}"
     headers = {
@@ -179,14 +229,15 @@ def push_json_to_github(gh_cfg: dict, mode: str = "manuale") -> tuple[bool, str]
 # PERSISTENZA JSON + SQLITE
 # -----------------------------------------------------------------------------
 def default_db() -> dict:
+    default_wa_phone, default_wa_token = get_resolved_wa_credentials({})
     return {
         "github_sync": default_github_config(),
         "families": {
             "Famiglia Rossi": {
                 "password": "vice2026",
                 "whatsapp_config": {
-                    "phone_number_id": os.environ.get("WA_PHONE_NUMBER_ID", ""),
-                    "access_token": os.environ.get("WA_ACCESS_TOKEN", ""),
+                    "phone_number_id": default_wa_phone,
+                    "access_token": default_wa_token,
                     "api_version": GRAPH_API_VERSION,
                     "mode": "text",
                     "template_name": "",
@@ -313,26 +364,20 @@ def _normalize_db_structure(data: dict) -> dict:
     base_gh = default_github_config()
     gh_saved = data.get("github_sync") or {}
     merged_gh = {**base_gh, **{k: v for k, v in gh_saved.items() if v is not None}}
-    if not merged_gh.get("token") and base_gh.get("token"):
-        merged_gh["token"] = base_gh["token"]
-    if not merged_gh.get("owner") and base_gh.get("owner"):
-        merged_gh["owner"] = base_gh["owner"]
-    if not merged_gh.get("repo") and base_gh.get("repo"):
-        merged_gh["repo"] = base_gh["repo"]
+    merged_gh["token"] = get_resolved_github_token(merged_gh)
     data["github_sync"] = merged_gh
 
     for _, fam in data.get("families", {}).items():
-        fam.setdefault(
-            "whatsapp_config",
-            {
-                "phone_number_id": os.environ.get("WA_PHONE_NUMBER_ID", ""),
-                "access_token": os.environ.get("WA_ACCESS_TOKEN", ""),
-                "api_version": GRAPH_API_VERSION,
-                "mode": "text",
-                "template_name": "",
-                "language_code": "it",
-            },
-        )
+        wa_saved = fam.get("whatsapp_config") or {}
+        res_phone, res_token = get_resolved_wa_credentials(wa_saved)
+        fam["whatsapp_config"] = {
+            "phone_number_id": res_phone,
+            "access_token": res_token,
+            "api_version": wa_saved.get("api_version") or GRAPH_API_VERSION,
+            "mode": wa_saved.get("mode") or "text",
+            "template_name": wa_saved.get("template_name") or "",
+            "language_code": wa_saved.get("language_code") or "it",
+        }
         for m in fam.get("members", []):
             m.setdefault("phone", "")
         for ap in fam.get("appointments", []):
@@ -344,8 +389,9 @@ def load_db() -> dict:
     with DB_IO_LOCK:
         if not os.path.exists(JSON_DB_PATH):
             data = default_db()
+            disk_payload = _sanitize_secrets_for_disk(data)
             with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+                json.dump(disk_payload, f, indent=2, ensure_ascii=False)
             sync_sqlite(data)
             return data
         with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
@@ -355,9 +401,10 @@ def load_db() -> dict:
 
 def save_db(data: dict) -> None:
     _normalize_db_structure(data)
+    disk_payload = _sanitize_secrets_for_disk(data)
     with DB_IO_LOCK:
         with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+            json.dump(disk_payload, f, indent=2, ensure_ascii=False)
         sync_sqlite(data)
 
 
@@ -373,9 +420,10 @@ def record_github_sync_result(mode: str, ok: bool, detail: str) -> str:
         gh["last_sync"] = stamp
         gh["last_sync_mode"] = mode
         gh["last_sync_status"] = ("OK — " if ok else "ERRORE — ") + detail
+        disk_clean = _sanitize_secrets_for_disk(disk_data)
         try:
             with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
-                json.dump(disk_data, f, indent=2, ensure_ascii=False)
+                json.dump(disk_clean, f, indent=2, ensure_ascii=False)
         except Exception:
             pass
 
@@ -397,7 +445,6 @@ def record_github_sync_result(mode: str, ok: bool, detail: str) -> str:
 def _start_background_github_sync_worker() -> dict:
     state = {
         "started_at": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
-        "last_run_epoch": pytime.monotonic(),
     }
 
     def _worker_loop():
@@ -653,8 +700,7 @@ def get_active_reminders(appointments: list, user_filter: str) -> list:
 def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, bool, str]]:
     """Invia la notifica WhatsApp Cloud API ai membri assegnati che hanno un numero."""
     wa_cfg = family_obj.get("whatsapp_config", {})
-    phone_number_id = wa_cfg.get("phone_number_id", "") or os.environ.get("WA_PHONE_NUMBER_ID", "")
-    access_token = wa_cfg.get("access_token", "") or os.environ.get("WA_ACCESS_TOKEN", "")
+    phone_number_id, access_token = get_resolved_wa_credentials(wa_cfg)
     api_version = wa_cfg.get("api_version", GRAPH_API_VERSION)
     mode = wa_cfg.get("mode", "text")
     template_name = wa_cfg.get("template_name", "")
@@ -844,11 +890,12 @@ if not st.session_state.authenticated_family:
                 elif new_fam_name.strip() in families_dict:
                     st.warning("Esiste già una famiglia con questo nome.")
                 else:
+                    init_phone, init_token = get_resolved_wa_credentials({})
                     families_dict[new_fam_name.strip()] = {
                         "password": new_fam_pwd.strip(),
                         "whatsapp_config": {
-                            "phone_number_id": os.environ.get("WA_PHONE_NUMBER_ID", ""),
-                            "access_token": os.environ.get("WA_ACCESS_TOKEN", ""),
+                            "phone_number_id": init_phone,
+                            "access_token": init_token,
                             "api_version": GRAPH_API_VERSION,
                             "mode": "text",
                             "template_name": "",
@@ -1403,17 +1450,21 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                 st.rerun()
 
     with tab_wa:
-        st.markdown("Configura le credenziali **Meta WhatsApp Cloud API** per questa famiglia.")
+        st.markdown(
+            "Configura **Meta WhatsApp Cloud API**. Per sicurezza, il token non viene salvato in chiaro in `family_database.json`: "
+            "imposta `WA_ACCESS_TOKEN` e `WA_PHONE_NUMBER_ID` in variabili d'ambiente o `st.secrets` (oppure inseriscili qui per la sessione attiva)."
+        )
         wa_cfg = family_obj.get("whatsapp_config", {})
+        env_phone, env_token = get_resolved_wa_credentials(wa_cfg)
 
         wa_phone_id = st.text_input(
             "Phone Number ID",
-            value=wa_cfg.get("phone_number_id", ""),
+            value=env_phone,
             placeholder="Es. 123456789012345",
         )
         wa_token = st.text_input(
-            "Access Token (System User o test token)",
-            value=wa_cfg.get("access_token", ""),
+            "Access Token (letto da ambiente/secrets o sessione; non salvato nel JSON)",
+            value=env_token,
             type="password",
             placeholder="EAAG...",
         )
@@ -1454,11 +1505,15 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                 "language_code": wa_lang.strip() or "it",
             }
             save_db(db)
-            st.success("Configurazione WhatsApp Cloud API salvata!")
+            st.success("Configurazione salvata (il token resta in memoria/ambiente e non viene scritto nel JSON).")
 
     with tab_gh:
-        st.markdown("Sincronizza **`family_database.json`** su GitHub manualmente o in automatico in background **ogni 2 minuti**.")
+        st.markdown(
+            "Sincronizza **`family_database.json`** su GitHub manualmente o in automatico in background **ogni 2 minuti**. "
+            "I token vengono esclusi automaticamente dal file JSON per evitare blocchi di GitHub Secret Scanning."
+        )
         gh_cfg = db.setdefault("github_sync", default_github_config())
+        resolved_gh_token = get_resolved_github_token(gh_cfg)
 
         c_g1, c_g2 = st.columns(2)
         with c_g1:
@@ -1470,8 +1525,8 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
             )
 
         gh_token = st.text_input(
-            "GitHub Personal Access Token",
-            value=gh_cfg.get("token", ""),
+            "GitHub Personal Access Token (letto da secrets/ambiente o sessione; non salvato nel JSON)",
+            value=resolved_gh_token,
             type="password",
             placeholder="github_pat_...",
         )
@@ -1503,7 +1558,7 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                     }
                 )
                 save_db(db)
-                st.success("Impostazioni GitHub salvate su family_database.json.")
+                st.success("Impostazioni GitHub salvate (senza token nel JSON su disco).")
 
         with btn_sync_now:
             sync_clicked = st.button("☁️ Sincronizza family_database.json su GitHub", use_container_width=True)
