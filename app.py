@@ -161,7 +161,6 @@ def verify_password(plain_password: str, stored_secret: str) -> bool:
             computed = hashlib.sha256(f"{salt}:{pwd}".encode("utf-8")).hexdigest()
             return secrets.compare_digest(computed, expected_hash)
         return False
-    # Confronto legacy in chiaro se presente
     return secrets.compare_digest(pwd, sec)
 
 
@@ -722,7 +721,9 @@ def render_neural_map_box(
     height: int = 450,
 ) -> None:
     """Mostra un grafo neurale SVG/HTML in stile GTA VI con i meeting online e i membri assegnati."""
-    st_cfg = get_family_ui_style(ui_style if isinstance(ui_style, dict) and "primary_color" in ui_style else {"ui_style": ui_style or {}})
+    st_cfg = get_family_ui_style(
+        ui_style if isinstance(ui_style, dict) and "primary_color" in ui_style else {"ui_style": ui_style or {}}
+    )
     c_prim = st_cfg["primary_color"]
     c_sec = st_cfg["secondary_color"]
     c_acc = st_cfg["accent_color"]
@@ -1406,7 +1407,7 @@ def import_events_from_csv(
 
 
 # -----------------------------------------------------------------------------
-# CSS DINAMICO STILE GTA VI / VICE CITY HUD + CALENDARIO
+# CSS DINAMICO STILE GTA VI / VICE CITY HUD + CALENDARIO + GIORNO SELEZIONATO
 # -----------------------------------------------------------------------------
 def inject_gta_vi_css(ui_style: dict | None = None) -> None:
     st_cfg = get_family_ui_style(ui_style)
@@ -1481,6 +1482,126 @@ def inject_gta_vi_css(ui_style: dict | None = None) -> None:
             margin-top: 6px;
         }}
 
+        .vice-calendar-shell {{
+            background:
+                radial-gradient(circle at 10% 0%, {_hex_to_rgba(c_prim, 0.22 * max(0.2, glow))}, transparent 45%),
+                radial-gradient(circle at 90% 100%, {_hex_to_rgba(c_sec, 0.18 * max(0.2, glow))}, transparent 48%),
+                linear-gradient(165deg, rgba(14, 7, 30, 0.96), rgba(8, 4, 18, 0.98));
+            border: 1px solid {_hex_to_rgba(c_prim, 0.64)};
+            box-shadow: 0 0 {round(24 * glow)}px {_hex_to_rgba(c_prim, min(0.85, 0.26 * glow))}, inset 0 0 {round(16 * glow)}px {_hex_to_rgba(c_sec, min(0.7, 0.11 * glow))};
+            border-radius: {rad + 4}px;
+            padding: 16px 18px 10px 18px;
+            margin-bottom: 14px;
+        }}
+
+        .vice-day-hud {{
+            background: linear-gradient(125deg, {_hex_to_rgba(c_prim, 0.16)}, rgba(16, 9, 36, 0.94) 55%, {_hex_to_rgba(c_sec, 0.14)});
+            border-left: 5px solid {c_acc};
+            border-top: 1px solid {_hex_to_rgba(c_prim, 0.42)};
+            border-right: 1px solid {_hex_to_rgba(c_sec, 0.36)};
+            border-bottom: 1px solid {_hex_to_rgba(c_acc, 0.36)};
+            box-shadow: 0 0 {round(16 * glow)}px {_hex_to_rgba(c_acc, min(0.8, 0.20 * glow))};
+            border-radius: {max(6, rad)}px;
+            padding: 14px 18px;
+            margin-bottom: 12px;
+        }}
+
+        .fc {{
+            --fc-border-color: {_hex_to_rgba(c_sec, 0.16)};
+            --fc-today-bg-color: {_hex_to_rgba(c_prim, 0.14)};
+            --fc-page-bg-color: transparent;
+            --fc-neutral-bg-color: rgba(20, 11, 42, 0.65);
+            color: #f8f7ff;
+            font-family: 'Montserrat', sans-serif;
+        }}
+
+        .fc .fc-toolbar-title {{
+            font-family: 'Oswald', sans-serif !important;
+            font-size: 1.55rem !important;
+            letter-spacing: 1.5px;
+            text-transform: uppercase;
+            background: linear-gradient(90deg, {c_prim}, {c_acc}, {c_sec});
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }}
+
+        .fc .fc-button {{
+            background: rgba(22, 12, 46, 0.9) !important;
+            border: 1px solid {_hex_to_rgba(c_sec, 0.45)} !important;
+            color: #f8f7ff !important;
+            font-family: 'Oswald', sans-serif !important;
+            text-transform: uppercase;
+            letter-spacing: 0.9px;
+            border-radius: {max(4, rad - 5)}px !important;
+            box-shadow: 0 0 {round(8 * glow)}px {_hex_to_rgba(c_sec, min(0.6, 0.18 * glow))} !important;
+        }}
+
+        .fc .fc-button:hover,
+        .fc .fc-button-active {{
+            background: linear-gradient(90deg, {c_prim}, {c_acc}) !important;
+            border-color: transparent !important;
+            color: #ffffff !important;
+        }}
+
+        .fc .fc-col-header-cell {{
+            background: rgba(25, 13, 52, 0.72) !important;
+            border: none !important;
+            border-bottom: 1px solid {_hex_to_rgba(c_prim, 0.45)} !important;
+            padding: 6px 0 !important;
+        }}
+
+        .fc .fc-col-header-cell-cushion {{
+            font-family: 'Oswald', sans-serif;
+            font-size: 0.85rem;
+            letter-spacing: 1.2px;
+            text-transform: uppercase;
+            color: {c_sec};
+            text-decoration: none !important;
+        }}
+
+        .fc .fc-daygrid-day {{
+            border: 1px solid {_hex_to_rgba(c_sec, 0.11)} !important;
+            transition: background 0.15s ease;
+        }}
+
+        .fc .fc-daygrid-day:hover {{
+            background: {_hex_to_rgba(c_prim, 0.08)} !important;
+        }}
+
+        .fc .fc-daygrid-day-number {{
+            color: #cfc5ee;
+            font-weight: 700;
+            font-size: 0.84rem;
+            padding: 6px 8px !important;
+            text-decoration: none !important;
+        }}
+
+        .fc .fc-day-today .fc-daygrid-day-number {{
+            color: {c_acc} !important;
+            text-shadow: 0 0 {round(10 * glow)}px {_hex_to_rgba(c_acc, min(0.9, 0.65 * glow))};
+        }}
+
+        .fc .fc-event {{
+            white-space: normal !important;
+            overflow: visible !important;
+            height: auto !important;
+            line-height: 1.25 !important;
+            padding: 3px 7px !important;
+            margin: 2px 3px !important;
+            border-radius: {max(4, rad - 6)}px !important;
+            font-size: 0.76rem !important;
+            font-weight: 800 !important;
+            letter-spacing: 0.3px;
+            box-shadow: 0 0 {round(9 * glow)}px rgba(0, 0, 0, 0.55);
+            cursor: pointer;
+        }}
+
+        .fc .fc-event-title,
+        .fc .fc-event-time {{
+            white-space: normal !important;
+            overflow-wrap: anywhere !important;
+        }}
+
         .mission-card {{
             background: linear-gradient(145deg, rgba(19, 12, 38, 0.96), rgba(11, 7, 24, 0.98));
             border-left: 5px solid {c_prim};
@@ -1546,22 +1667,6 @@ def inject_gta_vi_css(ui_style: dict | None = None) -> None:
             border-radius: {max(4, rad - 2)}px;
             padding: 12px 16px;
             margin-top: 8px;
-        }}
-
-        .fc .fc-event {{
-            white-space: normal !important;
-            overflow: visible !important;
-            height: auto !important;
-            line-height: 1.25 !important;
-            padding: 3px 5px !important;
-            border-radius: 5px !important;
-            font-size: 0.78rem !important;
-            font-weight: 700 !important;
-        }}
-        .fc .fc-event-title,
-        .fc .fc-event-time {{
-            white-space: normal !important;
-            overflow-wrap: anywhere !important;
         }}
 
         div.stButton > button,
@@ -2021,7 +2126,7 @@ if not st.session_state.authenticated_family:
         """
         <div class="vice-hero" style="max-width: 760px; margin: 24px auto 20px auto; text-align: center;">
             <div style="color:#00f0ff; font-weight:800; letter-spacing:2px; font-size:0.82rem;">
-                VICE CITY FAMILY NETWORK // HUD v6.2
+                VICE CITY FAMILY NETWORK // HUD v6.3
             </div>
             <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
             <p class="vice-hero-sub">
@@ -2260,10 +2365,24 @@ filtered_appointments.sort(key=lambda x: (x.get("date", ""), x.get("start_time",
 
 
 # =============================================================================
-# PAGINA 0: CALENDARIO MENSILE INTERATTIVO
+# PAGINA 0: CALENDARIO MENSILE INTERATTIVO (STILE GTA VI / VICE CITY HUD)
 # =============================================================================
 if nav_page == "📅 Calendario Mensile":
-    st.subheader("📅 Calendario Mensile Interattivo")
+    st.markdown(
+        f"""
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+            <div>
+                <div style="color:{family_ui_style['accent_color']}; font-size:0.75rem; font-weight:800; letter-spacing:2px; text-transform:uppercase;">
+                    VICE SCHEDULE // PIANIFICAZIONE MENSILE
+                </div>
+                <h3 style="margin:0;">📅 Calendario Missioni</h3>
+            </div>
+            <span class="hud-pill">✨ Clicca un giorno o una missione per i dettagli</span>
+        </div>
+        <div class="vice-calendar-shell">
+        """,
+        unsafe_allow_html=True,
+    )
 
     cal_events = []
     for ap in filtered_appointments:
@@ -2273,7 +2392,7 @@ if nav_page == "📅 Calendario Mensile":
         cal_events.append(
             {
                 "id": ap["id"],
-                "title": f"{ap['start_time']} {online_prefix}{ap['title']} ({', '.join(ap.get('assigned_to', []))})",
+                "title": f"[{cat_info['badge']}] {ap['start_time']} {online_prefix}{ap['title']} ({', '.join(ap.get('assigned_to', []))})",
                 "start": f"{ap['date']}T{ap['start_time']}:00",
                 "end": f"{ap['date']}T{ap['end_time']}:00",
                 "backgroundColor": ev_color,
@@ -2306,6 +2425,8 @@ if nav_page == "📅 Calendario Mensile":
         key="vice_monthly_calendar",
     )
 
+    st.markdown("</div>", unsafe_allow_html=True)
+
     if isinstance(cal_state, dict):
         if cal_state.get("eventClick"):
             clicked_ev = cal_state["eventClick"].get("event", {})
@@ -2318,22 +2439,47 @@ if nav_page == "📅 Calendario Mensile":
             if raw_date:
                 st.session_state.selected_calendar_date = raw_date[:10]
 
-    st.markdown("---")
-    c_sel1, c_sel2 = st.columns([1.5, 2.5])
-    with c_sel1:
-        try:
-            default_d = datetime.strptime(st.session_state.selected_calendar_date, "%Y-%m-%d").date()
-        except Exception:
-            default_d = date.today()
-        chosen_day = st.date_input("📌 Giorno selezionato", value=default_d, format="DD/MM/YYYY")
-        st.session_state.selected_calendar_date = str(chosen_day)
+    try:
+        default_d = datetime.strptime(st.session_state.selected_calendar_date, "%Y-%m-%d").date()
+    except Exception:
+        default_d = date.today()
 
     day_str = st.session_state.selected_calendar_date
     day_items = [ap for ap in filtered_appointments if ap.get("date") == day_str]
+    day_it_label = datetime.strptime(day_str, "%Y-%m-%d").strftime("%d/%m/%Y")
 
+    st.markdown(
+        f"""
+        <div class="vice-day-hud">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                <div>
+                    <div style="color:{family_ui_style['secondary_color']}; font-size:0.74rem; font-weight:800; letter-spacing:2px; text-transform:uppercase;">
+                        DAY BRIEFING // DETTAGLIO GIORNO
+                    </div>
+                    <div style="font-family:'Oswald',sans-serif; font-size:1.45rem; color:#ffffff; letter-spacing:1px; text-transform:uppercase;">
+                        📌 {html.escape(day_it_label)}
+                    </div>
+                </div>
+                <div>
+                    <span class="hud-pill" style="border-color:{family_ui_style['accent_color']}; color:{family_ui_style['accent_color']};">
+                        ⚡ {len(day_items)} {'MISSIONE' if len(day_items) == 1 else 'MISSIONI'}
+                    </span>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    c_sel1, c_sel2 = st.columns([1.3, 2.7])
+    with c_sel1:
+        chosen_day = st.date_input("🗓️ Cambia data briefing", value=default_d, format="DD/MM/YYYY")
+        if str(chosen_day) != st.session_state.selected_calendar_date:
+            st.session_state.selected_calendar_date = str(chosen_day)
+            st.rerun()
     with c_sel2:
-        st.markdown(
-            f"### Missioni del {datetime.strptime(day_str, '%Y-%m-%d').strftime('%d/%m/%Y')} ({len(day_items)})"
+        st.caption(
+            f"Visualizzazione per **{st.session_state.active_user}** · Fuso orario: **{family_tz_label}**"
         )
 
     if not day_items:
