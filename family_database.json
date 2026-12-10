@@ -154,7 +154,80 @@
         "template_name": "Promemoria Evento Famiglia",
         "language_code": "it"
       },
-      "meeting_links": [],
+      "meeting_links": [
+        {
+          "label": "BARESI",
+          "url": "https://meet.google.com/fff-gknc-mnx"
+        },
+        {
+          "label": "BERTOLDI",
+          "url": "https://meet.google.com/jrh-bvhg-skb"
+        },
+        {
+          "label": "BONOMINI SILVIA",
+          "url": "https://meet.google.com/vvo-qram-mfm"
+        },
+        {
+          "label": "BONOMINI SINTIA",
+          "url": "https://meet.google.com/wiw-qqix-uyd"
+        },
+        {
+          "label": "CANCELLERINI",
+          "url": "https://meet.google.com/mgu-hext-dvz"
+        },
+        {
+          "label": "CAVALLERI",
+          "url": "https://meet.google.com/ssd-mesj-rck"
+        },
+        {
+          "label": "FACCHETTI",
+          "url": "https://meet.google.com/xrv-bvbg-qvz?authuser=0"
+        },
+        {
+          "label": "FALCHETTI",
+          "url": "https://meet.google.com/tgn-uqjo-asm"
+        },
+        {
+          "label": "FESTA",
+          "url": "https://meet.google.com/qrw-uszp-eum"
+        },
+        {
+          "label": "HADDEN",
+          "url": "https://meet.google.com/oia-ucsp-pvm"
+        },
+        {
+          "label": "IACONO",
+          "url": "https://meet.google.com/xuf-xccd-gjy"
+        },
+        {
+          "label": "MARTA",
+          "url": "https://meet.google.com/ift-ttce-odx"
+        },
+        {
+          "label": "PAVONI",
+          "url": "https://meet.google.com/opi-rvbw-jyp"
+        },
+        {
+          "label": "SONCINA",
+          "url": "https://meet.google.com/rmg-cesd-ubh"
+        },
+        {
+          "label": "TAFFELLI",
+          "url": "https://meet.google.com/cwa-ucuj-phw"
+        },
+        {
+          "label": "VARISCO",
+          "url": "https://meet.google.com/zgt-aosb-ppx"
+        },
+        {
+          "label": "VIANI",
+          "url": "https://meet.google.com/nbn-khvy-gjd"
+        },
+        {
+          "label": "ZANE",
+          "url": "https://meet.google.com/rao-ojgm-eui"
+        }
+      ],
       "members": [
         {
           "name": "Mirko",
