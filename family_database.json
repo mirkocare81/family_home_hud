@@ -52,7 +52,9 @@
           ],
           "notes": "Porta regalo Zia Erika",
           "completed": false,
-          "wa_last_sent": ""
+          "wa_last_sent": "",
+          "is_online": false,
+          "meeting_link": ""
         },
         {
           "id": "MIS-8F8F28",
@@ -73,6 +75,28 @@
           ],
           "notes": "",
           "completed": false,
+          "wa_last_sent": "",
+          "is_online": false,
+          "meeting_link": ""
+        },
+        {
+          "id": "MIS-9F6B96",
+          "title": "Colloquio Pavoni",
+          "category": "Scuola / Sport",
+          "date": "2026-12-14",
+          "start_time": "17:00",
+          "end_time": "17:10",
+          "location": "Meeting Online",
+          "lat": null,
+          "lon": null,
+          "is_online": true,
+          "meeting_link": "https://meet.google.com/opi-rvbw-jyp?pli=1",
+          "reminder": "1 ora prima",
+          "assigned_to": [
+            "Mirko"
+          ],
+          "notes": "",
+          "completed": false,
           "wa_last_sent": ""
         }
       ],
@@ -83,7 +107,13 @@
         "mode": "text",
         "template_name": "",
         "language_code": "it"
-      }
+      },
+      "meeting_links": [
+        {
+          "label": "Pavoni - Matematica Lorenzo",
+          "url": "https://meet.google.com/opi-rvbw-jyp?pli=1"
+        }
+      ]
     },
     "Famiglia Bianchi": {
       "password": "family2026",
@@ -111,7 +141,8 @@
         "mode": "text",
         "template_name": "",
         "language_code": "it"
-      }
+      },
+      "meeting_links": []
     }
   },
   "github_sync": {
