@@ -5,3 +5,5 @@ streamlit-folium>=0.24.0
 streamlit-calendar>=1.2.0
 geopy>=2.4.1
 requests>=2.32.0
+openpyxl>=3.1.2
+fpdf2>=2.7.9
