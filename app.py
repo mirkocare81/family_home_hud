@@ -34,7 +34,7 @@ from whatsapp_cloud import (
 # CONFIGURAZIONE PAGINA
 # -----------------------------------------------------------------------------
 st.set_page_config(
-    page_title="FAMILY HUB // Le Missioni",
+    page_title="VICE FAMILY // Agenda & Missioni",
     page_icon="🌴",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -605,10 +605,10 @@ def geocode_address(address: str):
 
 
 # -----------------------------------------------------------------------------
-# MAPPA NEURALE RIEPILOGO MEETING ONLINE
+# MAPPA NEURALE RIEPILOGO MEETING ONLINE (STILE GTA VI / VICE CITY)
 # -----------------------------------------------------------------------------
 def render_neural_map_box(online_items: list[dict], members_list: list[dict], height: int = 450) -> None:
-    """Mostra un grafo neurale SVG/HTML con i meeting online e i membri assegnati."""
+    """Mostra un grafo neurale SVG/HTML in stile GTA VI con i meeting online e i membri assegnati."""
     member_color_map = {m.get("name"): m.get("color", "#00f0ff") for m in members_list}
 
     svg_w = 520
@@ -625,7 +625,7 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
             usable_h = svg_h - 2 * margin_y
             ny = margin_y + (usable_h * idx / (count - 1))
         nx = 295.0
-        cat_color = "#6b7280" if ap.get("completed") else CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#00f0ff"})["color"]
+        cat_color = "#6b7280" if ap.get("completed") else CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85"})["color"]
         meeting_nodes.append({
             "ap": ap,
             "x": nx,
@@ -653,17 +653,27 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
             "name": person,
             "x": mx,
             "y": my,
-            "color": member_color_map.get(person, "#00f0ff"),
+            "color": member_color_map.get(person, "#ff9e00"),
         })
 
     member_pos_map = {mn["name"]: (mn["x"], mn["y"], mn["color"]) for mn in member_nodes}
 
-    edges_svg = []
+    edges_svg = [
+        """
+        <defs>
+            <linearGradient id="viceBeamGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#ff2a85" />
+                <stop offset="55%" stop-color="#ff9e00" />
+                <stop offset="100%" stop-color="#00f0ff" />
+            </linearGradient>
+        </defs>
+        """
+    ]
     for mn in meeting_nodes:
         c1x = (hub_x + mn["x"]) / 2.0
         path_d = f"M {hub_x:.1f} {hub_y:.1f} C {c1x:.1f} {hub_y:.1f}, {c1x:.1f} {mn['y']:.1f}, {mn['x']:.1f} {mn['y']:.1f}"
         edges_svg.append(
-            f'<path d="{path_d}" fill="none" stroke="{mn["color"]}" stroke-width="2.2" stroke-opacity="0.72" />'
+            f'<path d="{path_d}" fill="none" stroke="url(#viceBeamGrad)" stroke-width="2.6" stroke-opacity="0.88" />'
         )
         for person in mn["ap"].get("assigned_to", []):
             if person in member_pos_map:
@@ -671,15 +681,16 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
                 c2x = (mn["x"] + px) / 2.0
                 p2_d = f"M {mn['x']:.1f} {mn['y']:.1f} C {c2x:.1f} {mn['y']:.1f}, {c2x:.1f} {py:.1f}, {px:.1f} {py:.1f}"
                 edges_svg.append(
-                    f'<path d="{p2_d}" fill="none" stroke="{pcol}" stroke-width="1.6" stroke-dasharray="4,3" stroke-opacity="0.75" />'
+                    f'<path d="{p2_d}" fill="none" stroke="{pcol}" stroke-width="1.8" stroke-dasharray="5,3" stroke-opacity="0.82" />'
                 )
 
     nodes_svg = []
     nodes_svg.append(
         f'<g>'
-        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="32" fill="#140b29" stroke="#00f0ff" stroke-width="3" />'
-        f'<text x="{hub_x:.1f}" y="{hub_y - 3:.1f}" text-anchor="middle" fill="#00f0ff" font-size="10" font-weight="bold">ONLINE</text>'
-        f'<text x="{hub_x:.1f}" y="{hub_y + 10:.1f}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="bold">HUB ({count})</text>'
+        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="36" fill="none" stroke="#ff2a85" stroke-width="1.4" stroke-dasharray="4,3" stroke-opacity="0.7" />'
+        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="31" fill="#18082e" stroke="#00f0ff" stroke-width="3" />'
+        f'<text x="{hub_x:.1f}" y="{hub_y - 3:.1f}" text-anchor="middle" fill="#ff2a85" font-size="9.5" font-weight="bold">VICE HUB</text>'
+        f'<text x="{hub_x:.1f}" y="{hub_y + 10:.1f}" text-anchor="middle" fill="#00f0ff" font-size="11" font-weight="bold">CALL ({count})</text>'
         f'</g>'
     )
 
@@ -689,10 +700,10 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
         time_tag = html.escape(f"{ap.get('date', '')[5:]} {ap.get('start_time', '')}")
         nodes_svg.append(
             f'<g>'
-            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="18" fill="#0d071c" stroke="{mn["color"]}" stroke-width="2.6" />'
-            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="6" fill="{mn["color"]}" />'
+            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="18" fill="#140726" stroke="{mn["color"]}" stroke-width="2.8" />'
+            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="6" fill="#ff9e00" />'
             f'<text x="{mn["x"]:.1f}" y="{mn["y"] - 23:.1f}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="bold">{short_title}</text>'
-            f'<text x="{mn["x"]:.1f}" y="{mn["y"] + 31:.1f}" text-anchor="middle" fill="#b8addb" font-size="9">{time_tag}</text>'
+            f'<text x="{mn["x"]:.1f}" y="{mn["y"] + 31:.1f}" text-anchor="middle" fill="#ffbe4f" font-size="9">{time_tag}</text>'
             f'</g>'
         )
 
@@ -700,7 +711,7 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
         p_esc = html.escape(mem["name"][:12])
         nodes_svg.append(
             f'<g>'
-            f'<circle cx="{mem["x"]:.1f}" cy="{mem["y"]:.1f}" r="14" fill="#120b24" stroke="{mem["color"]}" stroke-width="2" />'
+            f'<circle cx="{mem["x"]:.1f}" cy="{mem["y"]:.1f}" r="14" fill="#18092e" stroke="{mem["color"]}" stroke-width="2.2" />'
             f'<text x="{mem["x"]:.1f}" y="{mem["y"] + 26:.1f}" text-anchor="middle" fill="{mem["color"]}" font-size="9.5" font-weight="bold">{p_esc}</text>'
             f'</g>'
         )
@@ -708,8 +719,8 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
     summary_cards_html = []
     if not online_items:
         summary_cards_html.append(
-            '<div style="color:#b8addb; font-size:0.84rem; padding:10px; text-align:center;">'
-            'Nessun meeting online attivo in questo filtro. Attiva <b>🌐 Meeting online</b> quando crei o modifichi un evento.'
+            '<div style="color:#d6ccf5; font-size:0.84rem; padding:10px; text-align:center;">'
+            'Nessun meeting online con i filtri attivi. Attiva <b>🌐 Meeting online</b> o allarga i filtri Categoria/Utenti.'
             '</div>'
         )
     else:
@@ -719,22 +730,26 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
             except Exception:
                 d_it = ap.get("date", "")
             t_esc = html.escape(ap.get("title", ""))
+            cat_esc = html.escape(ap.get("category", "Famiglia"))
+            cat_col = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85"})["color"]
             lnk = str(ap.get("meeting_link") or "").strip()
             lnk_html = (
-                f'<a href="{html.escape(lnk)}" target="_blank" style="color:#00f0ff; text-decoration:none; font-weight:700;">🔗 Apri call</a>'
+                f'<a href="{html.escape(lnk)}" target="_blank" style="color:#00f0ff; text-decoration:none; font-weight:800;">🔗 ENTRA CALL</a>'
                 if lnk
-                else '<span style="color:#9ca3af;">Senza link</span>'
+                else '<span style="color:#ff9e00;">Senza link</span>'
             )
             who_esc = html.escape(", ".join(ap.get("assigned_to", [])))
             summary_cards_html.append(
-                f'<div style="background:rgba(255,255,255,0.03); border:1px solid rgba(0,240,255,0.22); '
+                f'<div style="background:linear-gradient(90deg, rgba(255,42,133,0.10), rgba(0,240,255,0.08)); '
+                f'border-left:3px solid {cat_col}; border-top:1px solid rgba(255,42,133,0.28); '
+                f'border-right:1px solid rgba(0,240,255,0.25); border-bottom:1px solid rgba(255,158,0,0.25); '
                 f'border-radius:8px; padding:7px 10px; margin-bottom:6px; font-size:0.82rem;">'
-                f'<div style="display:flex; justify-content:space-between; gap:6px;">'
-                f'<b style="color:#fff;">🌐 {t_esc}</b>'
+                f'<div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">'
+                f'<b style="color:#fff;">🌐 {t_esc} <span style="color:{cat_col}; font-size:0.72rem;">[{cat_esc}]</span></b>'
                 f'{lnk_html}'
                 f'</div>'
-                f'<div style="color:#cfc6eb; font-size:0.76rem; margin-top:2px;">'
-                f'{d_it} · {html.escape(ap.get("start_time", ""))}-{html.escape(ap.get("end_time", ""))} · 👥 {who_esc}'
+                f'<div style="color:#e6dcff; font-size:0.76rem; margin-top:2px;">'
+                f'{d_it} · <span style="color:#ffbe4f;">{html.escape(ap.get("start_time", ""))}-{html.escape(ap.get("end_time", ""))}</span> · 👥 {who_esc}'
                 f'</div>'
                 f'</div>'
             )
@@ -748,7 +763,7 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
         html, body {{
             margin: 0;
             padding: 0;
-            background: #0c0719;
+            background: #090414;
             color: #f8f7ff;
             font-family: 'Segoe UI', Arial, sans-serif;
             height: 100%;
@@ -756,10 +771,12 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
         }}
         .neural-panel {{
             height: 100%;
-            background: radial-gradient(circle at 20% 25%, rgba(0, 240, 255, 0.12), transparent 45%),
-                        radial-gradient(circle at 85% 75%, rgba(255, 42, 133, 0.14), transparent 50%),
-                        #0c0719;
-            border: 2px solid #00f0ff;
+            background: radial-gradient(circle at 15% 20%, rgba(255, 42, 133, 0.22), transparent 46%),
+                        radial-gradient(circle at 88% 22%, rgba(0, 240, 255, 0.18), transparent 44%),
+                        radial-gradient(circle at 55% 92%, rgba(255, 158, 0, 0.16), transparent 50%),
+                        linear-gradient(155deg, #0b0518 0%, #16092e 55%, #090414 100%);
+            border: 2px solid #ff2a85;
+            box-shadow: 0 0 22px rgba(255, 42, 133, 0.30), inset 0 0 18px rgba(0, 240, 255, 0.14);
             border-radius: 12px;
             padding: 10px 12px;
             box-sizing: border-box;
@@ -772,33 +789,35 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
             display: flex;
             justify-content: space-between;
             align-items: center;
-            border-bottom: 1px solid rgba(0, 240, 255, 0.25);
+            border-bottom: 1px solid rgba(255, 42, 133, 0.35);
             padding-bottom: 6px;
             margin-bottom: 6px;
         }}
         .neural-title {{
             font-size: 0.85rem;
             font-weight: 800;
-            letter-spacing: 1px;
+            letter-spacing: 1.1px;
             text-transform: uppercase;
-            color: #00f0ff;
+            background: linear-gradient(90deg, #ff2a85, #ff9e00, #00f0ff);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
         }}
         .neural-badge {{
-            background: rgba(255, 42, 133, 0.2);
-            border: 1px solid #ff2a85;
-            color: #ff85b8;
+            background: rgba(0, 240, 255, 0.14);
+            border: 1px solid #00f0ff;
+            color: #00f0ff;
             border-radius: 999px;
             padding: 2px 8px;
             font-size: 0.72rem;
-            font-weight: 700;
+            font-weight: 800;
         }}
         svg.neural-svg {{
             width: 100%;
             height: 215px;
             display: block;
-            background: rgba(8, 5, 16, 0.55);
+            background: radial-gradient(circle at 50% 50%, rgba(255, 42, 133, 0.08), rgba(7, 3, 16, 0.88));
             border-radius: 8px;
-            border: 1px solid rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(0, 240, 255, 0.25);
         }}
         .neural-list {{
             margin-top: 8px;
@@ -811,8 +830,8 @@ def render_neural_map_box(online_items: list[dict], members_list: list[dict], he
         <div class="neural-panel">
             <div>
                 <div class="neural-header">
-                    <span class="neural-title">🧠 Mappa Neurale // Meeting Online</span>
-                    <span class="neural-badge">{count} ATTIVI</span>
+                    <span class="neural-title">🧠 VICE LINK // Mappa Neurale Online</span>
+                    <span class="neural-badge">{count} CALL ATTIVE</span>
                 </div>
                 <svg class="neural-svg" viewBox="0 0 {svg_w} {svg_h}" preserveAspectRatio="xMidYMid meet">
                     {''.join(edges_svg)}
@@ -1860,7 +1879,7 @@ if not st.session_state.authenticated_family:
             <div style="color:#00f0ff; font-weight:800; letter-spacing:2px; font-size:0.82rem;">
                 VICE CITY FAMILY NETWORK // HUD v6.0
             </div>
-            <h1 class="vice-hero-title">FAMILY HUB // LE MISSIONI</h1>
+            <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
             <p class="vice-hero-sub">
                 Seleziona la tua famiglia, inserisci il codice di accesso e gestisci appuntamenti, promemoria, calendario, mappa e WhatsApp Cloud API.
             </p>
@@ -2153,21 +2172,47 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
     visible_appointments = [
         ap for ap in filtered_appointments if show_completed or not ap.get("completed")
     ]
-    online_visible_appointments = [
-        ap for ap in visible_appointments if bool(ap.get("is_online"))
-    ]
 
     if view_mode in ["Mappa + Lista", "Solo Mappa GTA"]:
         st.subheader("🗺️ Radar Missioni & 🧠 Mappa Neurale Meeting Online")
 
+        f_col1, f_col2 = st.columns(2)
+        all_categories = list(CATEGORY_STYLES.keys())
+        with f_col1:
+            selected_map_categories = st.multiselect(
+                "🏷️ Filtra mappa per categoria (vuoto = tutte)",
+                options=all_categories,
+                default=[],
+                key="map_filter_categories",
+            )
+        with f_col2:
+            selected_map_users = st.multiselect(
+                "👥 Filtra mappa per utenti assegnati (vuoto = tutti)",
+                options=member_names,
+                default=[],
+                key="map_filter_users",
+            )
+
+        map_scoped_appointments = []
+        for ap in visible_appointments:
+            cat_ok = (not selected_map_categories) or (ap.get("category") in selected_map_categories)
+            ap_assigned = set(ap.get("assigned_to", []))
+            user_ok = (not selected_map_users) or bool(ap_assigned.intersection(set(selected_map_users)))
+            if cat_ok and user_ok:
+                map_scoped_appointments.append(ap)
+
+        online_visible_appointments = [
+            ap for ap in map_scoped_appointments if bool(ap.get("is_online"))
+        ]
+
         geo_items = [
             ap
-            for ap in visible_appointments
+            for ap in map_scoped_appointments
             if not ap.get("is_online") and ap.get("lat") is not None and ap.get("lon") is not None
         ]
         non_geo_items = [
             ap
-            for ap in visible_appointments
+            for ap in map_scoped_appointments
             if not ap.get("is_online") and (ap.get("lat") is None or ap.get("lon") is None)
         ]
 
