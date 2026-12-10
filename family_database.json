@@ -322,7 +322,7 @@
         {
           "id": "MIS-A8E2EC",
           "title": "Cena aziendale Mirko",
-          "category": "Famiglia",
+          "category": "Lavoro / Commissioni",
           "date": "2026-12-11",
           "start_time": "19:30",
           "end_time": "23:59",
@@ -351,6 +351,27 @@
           "lon": null,
           "is_online": true,
           "meeting_link": "https://meet.google.com/opi-rvbw-jyp",
+          "reminder": "30 minuti prima",
+          "assigned_to": [
+            "Mirko",
+            "Elisa"
+          ],
+          "notes": "",
+          "completed": false,
+          "wa_last_sent": ""
+        },
+        {
+          "id": "MIS-314B19",
+          "title": "Colloquio Zane",
+          "category": "Famiglia",
+          "date": "2026-12-18",
+          "start_time": "15:00",
+          "end_time": "15:10",
+          "location": "Meeting Online",
+          "lat": null,
+          "lon": null,
+          "is_online": true,
+          "meeting_link": "https://meet.google.com/rao-ojgm-eui",
           "reminder": "30 minuti prima",
           "assigned_to": [
             "Mirko",
