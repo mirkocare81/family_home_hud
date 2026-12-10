@@ -338,6 +338,27 @@
           "notes": "",
           "completed": false,
           "wa_last_sent": ""
+        },
+        {
+          "id": "MIS-06F8A3",
+          "title": "Colloquio Pavoni",
+          "category": "Famiglia",
+          "date": "2026-12-16",
+          "start_time": "17:00",
+          "end_time": "17:10",
+          "location": "Meeting Online",
+          "lat": null,
+          "lon": null,
+          "is_online": true,
+          "meeting_link": "https://meet.google.com/opi-rvbw-jyp",
+          "reminder": "30 minuti prima",
+          "assigned_to": [
+            "Mirko",
+            "Elisa"
+          ],
+          "notes": "",
+          "completed": false,
+          "wa_last_sent": ""
         }
       ]
     }
