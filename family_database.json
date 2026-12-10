@@ -310,7 +310,7 @@
           "date": "2026-12-11",
           "start_time": "18:00",
           "end_time": "19:00",
-          "location": "Luogo non specificato",
+          "location": "Azzurra Fitness Club - Via Bruno Corti, 18, 25089 Villanuova sul Clisi",
           "lat": 45.604895895578125,
           "lon": 10.46087866861476,
           "is_online": false,
@@ -356,8 +356,8 @@
     "repo": "family_home_hud",
     "path": "family_database.json",
     "branch": "main",
-    "last_sync": "10/12/2026 10:13:50",
+    "last_sync": "10/12/2026 10:14:07",
     "last_sync_mode": "manuale",
-    "last_sync_status": "OK — Sincronizzato su GitHub (f5df86a)"
+    "last_sync_status": "OK — Sincronizzato su GitHub (b94528f)"
   }
 }
