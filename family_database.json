@@ -113,7 +113,8 @@
           "label": "Pavoni - Matematica Lorenzo",
           "url": "https://meet.google.com/opi-rvbw-jyp?pli=1"
         }
-      ]
+      ],
+      "timezone": "Europe/Rome"
     },
     "Famiglia Bianchi": {
       "password": "family2026",
@@ -142,7 +143,8 @@
         "template_name": "",
         "language_code": "it"
       },
-      "meeting_links": []
+      "meeting_links": [],
+      "timezone": "Europe/Rome"
     },
     "Famiglia Carè/Bonomini": {
       "password": "Family2026",
@@ -381,7 +383,8 @@
           "completed": false,
           "wa_last_sent": ""
         }
-      ]
+      ],
+      "timezone": "Europe/Rome"
     }
   },
   "github_sync": {
