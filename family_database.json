@@ -184,6 +184,26 @@
           "notes": "",
           "completed": false,
           "wa_last_sent": ""
+        },
+        {
+          "id": "MIS-F0A116",
+          "title": "Cena dai nonni",
+          "category": "Evento / Tempo Libero",
+          "date": "2026-12-10",
+          "start_time": "19:30",
+          "end_time": "22:00",
+          "location": "Via Inga 15 - 25077 Roè Volciano",
+          "lat": 45.6152192,
+          "lon": 10.5044287,
+          "is_online": false,
+          "meeting_link": "",
+          "reminder": "1 ora prima",
+          "assigned_to": [
+            "Mirko"
+          ],
+          "notes": "Porta regalo Zia Erika",
+          "completed": false,
+          "wa_last_sent": ""
         }
       ]
     }
