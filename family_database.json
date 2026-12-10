@@ -162,6 +162,27 @@
           "color": "#00f0ff",
           "icon": "M",
           "phone": "393348856125"
+        },
+        {
+          "name": "Elisa",
+          "role": "Membro",
+          "color": "#e873ff",
+          "icon": "E",
+          "phone": "393357418106"
+        },
+        {
+          "name": "Lorenzo",
+          "role": "Membro",
+          "color": "#2c75ff",
+          "icon": "L",
+          "phone": ""
+        },
+        {
+          "name": "Giulia",
+          "role": "Membro",
+          "color": "#fb85ff",
+          "icon": "G",
+          "phone": ""
         }
       ],
       "appointments": [
