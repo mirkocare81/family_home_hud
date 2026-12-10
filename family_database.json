@@ -1,0 +1,38 @@
+{
+  "families": {
+    "Famiglia Rossi": {
+      "password": "vice2026",
+      "members": [
+        { "name": "Mirko", "role": "Admin", "color": "#00f0ff", "icon": "M" },
+        { "name": "Elena", "role": "Membro", "color": "#ff2a85", "icon": "E" },
+        { "name": "Leo", "role": "Membro", "color": "#ff9e00", "icon": "L" },
+        { "name": "Sofia", "role": "Membro", "color": "#b84dff", "icon": "S" }
+      ],
+      "appointments": [
+        {
+          "id": "MIS-1001",
+          "title": "Visita Dentistica Leo",
+          "category": "Salute",
+          "date": "2026-12-12",
+          "start_time": "16:30",
+          "end_time": "17:30",
+          "location": "Piazza della Loggia, Brescia",
+          "lat": 45.5398,
+          "lon": 10.2191,
+          "reminder": "1 ora prima",
+          "assigned_to": ["Mirko", "Elena", "Leo"],
+          "notes": "Portare tessera sanitaria e radiografia precedente.",
+          "completed": false
+        }
+      ]
+    },
+    "Famiglia Bianchi": {
+      "password": "family2026",
+      "members": [
+        { "name": "Marco", "role": "Admin", "color": "#00f0ff", "icon": "M" },
+        { "name": "Giulia", "role": "Membro", "color": "#ff2a85", "icon": "G" }
+      ],
+      "appointments": []
+    }
+  }
+}
