@@ -342,6 +342,27 @@
           "notes": "",
           "completed": false,
           "wa_last_sent": ""
+        },
+        {
+          "id": "MIS-74F4D1",
+          "title": "Pavoni",
+          "category": "Scuola / Sport",
+          "date": "2026-12-14",
+          "start_time": "17:00",
+          "end_time": "17:10",
+          "location": "Meeting Online",
+          "lat": null,
+          "lon": null,
+          "is_online": true,
+          "meeting_link": "https://meet.google.com/opi-rvbw-jyp",
+          "reminder": "1 ora prima",
+          "assigned_to": [
+            "Mirko",
+            "Elisa"
+          ],
+          "notes": "",
+          "completed": false,
+          "wa_last_sent": ""
         }
       ],
       "timezone": "Europe/Rome",
