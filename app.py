@@ -1,5 +1,6 @@
 import base64
 import csv
+import html
 import io
 import json
 import os
@@ -531,6 +532,231 @@ def geocode_address(address: str):
     except (GeocoderTimedOut, GeocoderServiceError, Exception):
         pass
     return None, None
+
+
+# -----------------------------------------------------------------------------
+# MAPPA NEURALE RIEPILOGO MEETING ONLINE
+# -----------------------------------------------------------------------------
+def render_neural_map_box(online_items: list[dict], members_list: list[dict], height: int = 450) -> None:
+    """Mostra un grafo neurale SVG/HTML con i meeting online e i membri assegnati."""
+    member_color_map = {m.get("name"): m.get("color", "#00f0ff") for m in members_list}
+
+    svg_w = 520
+    svg_h = 330
+    hub_x, hub_y = 95, svg_h / 2.0
+
+    count = len(online_items)
+    meeting_nodes = []
+    for idx, ap in enumerate(online_items):
+        if count == 1:
+            ny = svg_h / 2.0
+        else:
+            margin_y = 46.0
+            usable_h = svg_h - 2 * margin_y
+            ny = margin_y + (usable_h * idx / (count - 1))
+        nx = 295.0
+        cat_color = "#6b7280" if ap.get("completed") else CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#00f0ff"})["color"]
+        meeting_nodes.append({
+            "ap": ap,
+            "x": nx,
+            "y": ny,
+            "color": cat_color,
+        })
+
+    assigned_members_ordered = []
+    for m in meeting_nodes:
+        for person in m["ap"].get("assigned_to", []):
+            if person not in assigned_members_ordered:
+                assigned_members_ordered.append(person)
+
+    member_nodes = []
+    m_count = len(assigned_members_ordered)
+    for m_idx, person in enumerate(assigned_members_ordered):
+        if m_count == 1:
+            my = svg_h / 2.0
+        else:
+            m_margin = 42.0
+            m_usable = svg_h - 2 * m_margin
+            my = m_margin + (m_usable * m_idx / (m_count - 1))
+        mx = 458.0
+        member_nodes.append({
+            "name": person,
+            "x": mx,
+            "y": my,
+            "color": member_color_map.get(person, "#00f0ff"),
+        })
+
+    member_pos_map = {mn["name"]: (mn["x"], mn["y"], mn["color"]) for mn in member_nodes}
+
+    edges_svg = []
+    for mn in meeting_nodes:
+        c1x = (hub_x + mn["x"]) / 2.0
+        path_d = f"M {hub_x:.1f} {hub_y:.1f} C {c1x:.1f} {hub_y:.1f}, {c1x:.1f} {mn['y']:.1f}, {mn['x']:.1f} {mn['y']:.1f}"
+        edges_svg.append(
+            f'<path d="{path_d}" fill="none" stroke="{mn["color"]}" stroke-width="2.2" stroke-opacity="0.72" />'
+        )
+        for person in mn["ap"].get("assigned_to", []):
+            if person in member_pos_map:
+                px, py, pcol = member_pos_map[person]
+                c2x = (mn["x"] + px) / 2.0
+                p2_d = f"M {mn['x']:.1f} {mn['y']:.1f} C {c2x:.1f} {mn['y']:.1f}, {c2x:.1f} {py:.1f}, {px:.1f} {py:.1f}"
+                edges_svg.append(
+                    f'<path d="{p2_d}" fill="none" stroke="{pcol}" stroke-width="1.6" stroke-dasharray="4,3" stroke-opacity="0.75" />'
+                )
+
+    nodes_svg = []
+    nodes_svg.append(
+        f'<g>'
+        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="32" fill="#140b29" stroke="#00f0ff" stroke-width="3" />'
+        f'<text x="{hub_x:.1f}" y="{hub_y - 3:.1f}" text-anchor="middle" fill="#00f0ff" font-size="10" font-weight="bold">ONLINE</text>'
+        f'<text x="{hub_x:.1f}" y="{hub_y + 10:.1f}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="bold">HUB ({count})</text>'
+        f'</g>'
+    )
+
+    for mn in meeting_nodes:
+        ap = mn["ap"]
+        short_title = html.escape(str(ap.get("title", "Meeting"))[:18])
+        time_tag = html.escape(f"{ap.get('date', '')[5:]} {ap.get('start_time', '')}")
+        nodes_svg.append(
+            f'<g>'
+            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="18" fill="#0d071c" stroke="{mn["color"]}" stroke-width="2.6" />'
+            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="6" fill="{mn["color"]}" />'
+            f'<text x="{mn["x"]:.1f}" y="{mn["y"] - 23:.1f}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="bold">{short_title}</text>'
+            f'<text x="{mn["x"]:.1f}" y="{mn["y"] + 31:.1f}" text-anchor="middle" fill="#b8addb" font-size="9">{time_tag}</text>'
+            f'</g>'
+        )
+
+    for mem in member_nodes:
+        p_esc = html.escape(mem["name"][:12])
+        nodes_svg.append(
+            f'<g>'
+            f'<circle cx="{mem["x"]:.1f}" cy="{mem["y"]:.1f}" r="14" fill="#120b24" stroke="{mem["color"]}" stroke-width="2" />'
+            f'<text x="{mem["x"]:.1f}" y="{mem["y"] + 26:.1f}" text-anchor="middle" fill="{mem["color"]}" font-size="9.5" font-weight="bold">{p_esc}</text>'
+            f'</g>'
+        )
+
+    summary_cards_html = []
+    if not online_items:
+        summary_cards_html.append(
+            '<div style="color:#b8addb; font-size:0.84rem; padding:10px; text-align:center;">'
+            'Nessun meeting online attivo in questo filtro. Attiva <b>🌐 Meeting online</b> quando crei o modifichi un evento.'
+            '</div>'
+        )
+    else:
+        for ap in online_items:
+            try:
+                d_it = datetime.strptime(ap.get("date", ""), "%Y-%m-%d").strftime("%d/%m/%Y")
+            except Exception:
+                d_it = ap.get("date", "")
+            t_esc = html.escape(ap.get("title", ""))
+            lnk = str(ap.get("meeting_link") or "").strip()
+            lnk_html = (
+                f'<a href="{html.escape(lnk)}" target="_blank" style="color:#00f0ff; text-decoration:none; font-weight:700;">🔗 Apri call</a>'
+                if lnk
+                else '<span style="color:#9ca3af;">Senza link</span>'
+            )
+            who_esc = html.escape(", ".join(ap.get("assigned_to", [])))
+            summary_cards_html.append(
+                f'<div style="background:rgba(255,255,255,0.03); border:1px solid rgba(0,240,255,0.22); '
+                f'border-radius:8px; padding:7px 10px; margin-bottom:6px; font-size:0.82rem;">'
+                f'<div style="display:flex; justify-content:space-between; gap:6px;">'
+                f'<b style="color:#fff;">🌐 {t_esc}</b>'
+                f'{lnk_html}'
+                f'</div>'
+                f'<div style="color:#cfc6eb; font-size:0.76rem; margin-top:2px;">'
+                f'{d_it} · {html.escape(ap.get("start_time", ""))}-{html.escape(ap.get("end_time", ""))} · 👥 {who_esc}'
+                f'</div>'
+                f'</div>'
+            )
+
+    full_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8">
+    <style>
+        html, body {{
+            margin: 0;
+            padding: 0;
+            background: #0c0719;
+            color: #f8f7ff;
+            font-family: 'Segoe UI', Arial, sans-serif;
+            height: 100%;
+            box-sizing: border-box;
+        }}
+        .neural-panel {{
+            height: 100%;
+            background: radial-gradient(circle at 20% 25%, rgba(0, 240, 255, 0.12), transparent 45%),
+                        radial-gradient(circle at 85% 75%, rgba(255, 42, 133, 0.14), transparent 50%),
+                        #0c0719;
+            border: 2px solid #00f0ff;
+            border-radius: 12px;
+            padding: 10px 12px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            overflow-y: auto;
+        }}
+        .neural-header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid rgba(0, 240, 255, 0.25);
+            padding-bottom: 6px;
+            margin-bottom: 6px;
+        }}
+        .neural-title {{
+            font-size: 0.85rem;
+            font-weight: 800;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            color: #00f0ff;
+        }}
+        .neural-badge {{
+            background: rgba(255, 42, 133, 0.2);
+            border: 1px solid #ff2a85;
+            color: #ff85b8;
+            border-radius: 999px;
+            padding: 2px 8px;
+            font-size: 0.72rem;
+            font-weight: 700;
+        }}
+        svg.neural-svg {{
+            width: 100%;
+            height: 215px;
+            display: block;
+            background: rgba(8, 5, 16, 0.55);
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }}
+        .neural-list {{
+            margin-top: 8px;
+            max-height: 165px;
+            overflow-y: auto;
+        }}
+    </style>
+    </head>
+    <body>
+        <div class="neural-panel">
+            <div>
+                <div class="neural-header">
+                    <span class="neural-title">🧠 Mappa Neurale // Meeting Online</span>
+                    <span class="neural-badge">{count} ATTIVI</span>
+                </div>
+                <svg class="neural-svg" viewBox="0 0 {svg_w} {svg_h}" preserveAspectRatio="xMidYMid meet">
+                    {''.join(edges_svg)}
+                    {''.join(nodes_svg)}
+                </svg>
+            </div>
+            <div class="neural-list">
+                {''.join(summary_cards_html)}
+            </div>
+        </div>
+    </body>
+    </html>
+    """
+    components.html(full_html, height=height, scrolling=False)
 
 
 # -----------------------------------------------------------------------------
@@ -1145,13 +1371,15 @@ if "active_user" not in st.session_state:
     st.session_state.active_user = "Tutti"
 if "selected_calendar_date" not in st.session_state:
     st.session_state.selected_calendar_date = str(date.today())
+if "editing_appointment_key" not in st.session_state:
+    st.session_state.editing_appointment_key = None
 
 db = st.session_state.db
 families_dict = db.get("families", {})
 
 
 # -----------------------------------------------------------------------------
-# HELPER PROMEMORIA, WHATSAPP & CARD APPUNTAMENTO
+# HELPER PROMEMORIA, WHATSAPP, MODIFICA & CARD APPUNTAMENTO
 # -----------------------------------------------------------------------------
 def get_active_reminders(appointments: list, user_filter: str) -> list:
     now = datetime.now()
@@ -1255,6 +1483,216 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
     return results
 
 
+def _parse_hhmm(raw_t: str, fallback: time) -> time:
+    try:
+        parts = str(raw_t or "").strip().split(":")
+        return time(int(parts[0]), int(parts[1]))
+    except Exception:
+        return fallback
+
+
+def render_edit_appointment_panel(ap: dict, family_obj: dict, db_ref: dict, edit_key: str) -> None:
+    """Mostra il modulo per modificare un evento già salvato."""
+    member_names = [m["name"] for m in family_obj.get("members", [])]
+    meeting_links = family_obj.get("meeting_links", [])
+
+    st.markdown(f"#### ✏️ Modifica Evento: {html.escape(str(ap.get('title', '')))}")
+
+    with st.container(border=True):
+        c1, c2 = st.columns([2, 1])
+        with c1:
+            e_title = st.text_input(
+                "🎯 Titolo *",
+                value=str(ap.get("title", "")),
+                key=f"{edit_key}_title",
+            )
+        with c2:
+            cat_keys = list(CATEGORY_STYLES.keys())
+            curr_cat = ap.get("category", "Famiglia")
+            cat_idx = cat_keys.index(curr_cat) if curr_cat in cat_keys else 0
+            e_category = st.selectbox(
+                "🏷️ Categoria",
+                options=cat_keys,
+                index=cat_idx,
+                key=f"{edit_key}_cat",
+            )
+
+        d1, d2, d3 = st.columns(3)
+        with d1:
+            try:
+                curr_d = datetime.strptime(ap.get("date", str(date.today())), "%Y-%m-%d").date()
+            except Exception:
+                curr_d = date.today()
+            e_date = st.date_input("📅 Data", value=curr_d, format="DD/MM/YYYY", key=f"{edit_key}_date")
+        with d2:
+            e_start = st.time_input(
+                "⏰ Orario Inizio",
+                value=_parse_hhmm(ap.get("start_time", "17:00"), time(17, 0)),
+                key=f"{edit_key}_start",
+            )
+        with d3:
+            e_end = st.time_input(
+                "🏁 Orario Fine",
+                value=_parse_hhmm(ap.get("end_time", "18:00"), time(18, 0)),
+                key=f"{edit_key}_end",
+            )
+
+        e_online = st.checkbox(
+            "🌐 Meeting online",
+            value=bool(ap.get("is_online")),
+            key=f"{edit_key}_online",
+        )
+
+        rem_idx = REMINDER_OPTIONS.index(ap["reminder"]) if ap.get("reminder") in REMINDER_OPTIONS else 5
+        e_lat_val = None
+        e_lon_val = None
+        e_regeocode = False
+
+        if not e_online:
+            l1, l2 = st.columns([2, 1])
+            curr_loc = "" if ap.get("location") == "Meeting Online" else str(ap.get("location", ""))
+            with l1:
+                e_location = st.text_input(
+                    "📍 Luogo",
+                    value=curr_loc,
+                    placeholder="Es. Via Roma 10, Brescia",
+                    key=f"{edit_key}_loc",
+                )
+            with l2:
+                e_reminder = st.selectbox(
+                    "🔔 Promemoria",
+                    options=REMINDER_OPTIONS,
+                    index=rem_idx,
+                    key=f"{edit_key}_rem_pres",
+                )
+            e_meeting_link = ""
+            with st.expander("🧭 Coordinate GPS (opzionale)"):
+                g1, g2, g3 = st.columns([1.2, 1.2, 1.2])
+                lat_str = g1.text_input(
+                    "Latitudine",
+                    value="" if ap.get("lat") is None else str(ap.get("lat")),
+                    key=f"{edit_key}_lat",
+                )
+                lon_str = g2.text_input(
+                    "Longitudine",
+                    value="" if ap.get("lon") is None else str(ap.get("lon")),
+                    key=f"{edit_key}_lon",
+                )
+                e_regeocode = g3.checkbox(
+                    "Ricalcola da indirizzo",
+                    value=False,
+                    key=f"{edit_key}_regeo",
+                )
+                if lat_str.strip() and lon_str.strip():
+                    try:
+                        e_lat_val = float(lat_str.strip().replace(",", "."))
+                        e_lon_val = float(lon_str.strip().replace(",", "."))
+                    except ValueError:
+                        st.warning("Coordinate GPS non valide: verrà usata la geocodifica se richiesta.")
+        else:
+            e_location = "Meeting Online"
+            link_opts = ["— Mantieni / modifica link sotto —"] + [
+                f"{item['label']} ({item['url']})" for item in meeting_links
+            ]
+            col_ls, col_rm = st.columns([2, 1])
+            with col_ls:
+                sel_l = st.selectbox(
+                    "🔗 Scegli da link salvati",
+                    options=link_opts,
+                    key=f"{edit_key}_link_sel",
+                )
+            with col_rm:
+                e_reminder = st.selectbox(
+                    "🔔 Promemoria",
+                    options=REMINDER_OPTIONS,
+                    index=rem_idx,
+                    key=f"{edit_key}_rem_on",
+                )
+
+            curr_url = str(ap.get("meeting_link") or "")
+            if sel_l != "— Mantieni / modifica link sotto —":
+                idx_l = link_opts.index(sel_l) - 1
+                if 0 <= idx_l < len(meeting_links):
+                    curr_url = meeting_links[idx_l]["url"]
+
+            e_meeting_link = st.text_input(
+                "🔗 Link chiamata online *",
+                value=curr_url,
+                placeholder="https://meet.google.com/...",
+                key=f"{edit_key}_link_txt",
+            )
+
+        valid_defaults = [m for m in ap.get("assigned_to", []) if m in member_names] or member_names
+        e_assigned = st.multiselect(
+            "👥 Assegnato a *",
+            options=member_names,
+            default=valid_defaults,
+            key=f"{edit_key}_assigned",
+        )
+
+        e_notes = st.text_area(
+            "📝 Note",
+            value=str(ap.get("notes", "")),
+            key=f"{edit_key}_notes",
+        )
+
+        e_completed = st.checkbox(
+            "✅ Missione completata",
+            value=bool(ap.get("completed")),
+            key=f"{edit_key}_comp",
+        )
+
+        b_save, b_cancel = st.columns([1.4, 1.2])
+        with b_save:
+            if st.button("💾 Salva Modifiche", key=f"{edit_key}_btn_save", use_container_width=True):
+                if not e_title.strip():
+                    st.error("Inserisci un titolo valido.")
+                elif not e_assigned:
+                    st.error("Seleziona almeno un membro assegnato.")
+                elif e_end < e_start:
+                    st.error("L'orario di fine non può essere precedente all'orario di inizio.")
+                elif e_online and not e_meeting_link.strip():
+                    st.error("Inserisci o seleziona un link per il meeting online.")
+                else:
+                    final_lat, final_lon = None, None
+                    if not e_online:
+                        clean_loc = e_location.strip() or "Luogo non specificato"
+                        if not e_regeocode and e_lat_val is not None and e_lon_val is not None:
+                            final_lat, final_lon = e_lat_val, e_lon_val
+                        elif clean_loc != "Luogo non specificato":
+                            with st.spinner("Aggiornamento coordinate sulla mappa..."):
+                                g_lat, g_lon = geocode_address(clean_loc)
+                            if g_lat is not None and g_lon is not None:
+                                final_lat, final_lon = g_lat, g_lon
+                            elif e_lat_val is not None and e_lon_val is not None:
+                                final_lat, final_lon = e_lat_val, e_lon_val
+
+                    ap["title"] = e_title.strip()
+                    ap["category"] = e_category
+                    ap["date"] = str(e_date)
+                    ap["start_time"] = e_start.strftime("%H:%M")
+                    ap["end_time"] = e_end.strftime("%H:%M")
+                    ap["is_online"] = e_online
+                    ap["location"] = "Meeting Online" if e_online else (e_location.strip() or "Luogo non specificato")
+                    ap["meeting_link"] = e_meeting_link.strip() if e_online else ""
+                    ap["lat"] = final_lat
+                    ap["lon"] = final_lon
+                    ap["reminder"] = e_reminder
+                    ap["assigned_to"] = e_assigned
+                    ap["notes"] = e_notes.strip()
+                    ap["completed"] = e_completed
+
+                    save_db(db_ref)
+                    st.session_state.editing_appointment_key = None
+                    st.success("Evento aggiornato con successo!")
+                    st.rerun()
+
+        with b_cancel:
+            if st.button("❌ Annulla", key=f"{edit_key}_btn_cancel", use_container_width=True):
+                st.session_state.editing_appointment_key = None
+                st.rerun()
+
+
 def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix: str = ""):
     cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85", "badge": "M"})
     accent = "#6b7280" if ap.get("completed") else cat_info["color"]
@@ -1273,9 +1711,9 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
     if is_online:
         loc_html = "🌐 <strong>Meeting Online</strong>"
         if meeting_link:
-            loc_html += f' &nbsp;|&nbsp; 🔗 <a href="{meeting_link}" target="_blank" style="color:#00f0ff; font-weight:700;">Apri chiamata</a>'
+            loc_html += f' &nbsp;|&nbsp; 🔗 <a href="{html.escape(meeting_link)}" target="_blank" style="color:#00f0ff; font-weight:700;">Apri chiamata</a>'
     else:
-        loc_html = f'📍 <strong>{ap["location"]}</strong>'
+        loc_html = f'📍 <strong>{html.escape(str(ap["location"]))}</strong>'
 
     assigned_str = ", ".join(ap.get("assigned_to", []))
     notes_text = ap.get("notes") or "Nessuna nota."
@@ -1284,32 +1722,40 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
     card_html = (
         f'<div class="mission-card" style="border-left-color: {accent}; opacity: {opacity_val};">'
         f'<div class="mission-header">'
-        f'<div class="mission-title">[{cat_info["badge"]}] {ap["title"]}</div>'
-        f'<span class="mission-badge" style="background:{accent}22; color:{accent}; border:1px solid {accent};">{status_label}</span>'
+        f'<div class="mission-title">[{cat_info["badge"]}] {html.escape(str(ap["title"]))}</div>'
+        f'<span class="mission-badge" style="background:{accent}22; color:{accent}; border:1px solid {accent};">{html.escape(status_label)}</span>'
         f'</div>'
         f'<div style="color:#e5defa; font-size:0.92rem; margin-bottom:6px;">'
         f'📅 <strong>{date_it}</strong> &nbsp;|&nbsp; '
-        f'⏰ <strong>{ap["start_time"]} - {ap["end_time"]}</strong> &nbsp;|&nbsp; '
+        f'⏰ <strong>{html.escape(str(ap["start_time"]))} - {html.escape(str(ap["end_time"]))}</strong> &nbsp;|&nbsp; '
         f'{loc_html}'
         f'</div>'
         f'<div>'
-        f'<span class="hud-pill">🔔 {ap["reminder"]}</span>'
-        f'<span class="hud-pill" style="border-color:#ff2a85; color:#ff85b8;">👥 {assigned_str}</span>'
+        f'<span class="hud-pill">🔔 {html.escape(str(ap["reminder"]))}</span>'
+        f'<span class="hud-pill" style="border-color:#ff2a85; color:#ff85b8;">👥 {html.escape(assigned_str)}</span>'
         f'{wa_tag}'
         f'</div>'
-        f'<div style="margin-top:8px; color:#c8bee6; font-size:0.88rem;">📝 <em>{notes_text}</em></div>'
+        f'<div style="margin-top:8px; color:#c8bee6; font-size:0.88rem;">📝 <em>{html.escape(str(notes_text))}</em></div>'
         f'</div>'
     )
     st.markdown(card_html, unsafe_allow_html=True)
 
-    b1, b2, b3, _ = st.columns([1.3, 1.4, 1, 2.3])
+    active_edit_key = f"{key_prefix}_{ap['id']}"
+    b1, b2, b3, b4, _ = st.columns([1.2, 1.0, 1.35, 1.0, 1.45])
     with b1:
-        toggle_lbl = "↩️ Riapri Missione" if ap.get("completed") else "✅ Completa"
+        toggle_lbl = "↩️ Riapri" if ap.get("completed") else "✅ Completa"
         if st.button(toggle_lbl, key=f"{key_prefix}_toggle_{ap['id']}"):
             ap["completed"] = not ap.get("completed")
             save_db(db_ref)
             st.rerun()
     with b2:
+        if st.button("✏️ Modifica", key=f"{key_prefix}_edit_{ap['id']}"):
+            if st.session_state.editing_appointment_key == active_edit_key:
+                st.session_state.editing_appointment_key = None
+            else:
+                st.session_state.editing_appointment_key = active_edit_key
+            st.rerun()
+    with b3:
         if st.button("📲 Notifica WhatsApp", key=f"{key_prefix}_wa_{ap['id']}"):
             res = notify_appointment_whatsapp(ap, family_obj)
             save_db(db_ref)
@@ -1318,13 +1764,18 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
                     st.success(f"{m_name}: {detail}")
                 else:
                     st.warning(f"{m_name}: {detail}")
-    with b3:
+    with b4:
         if st.button("🗑️ Elimina", key=f"{key_prefix}_del_{ap['id']}"):
+            if st.session_state.editing_appointment_key == active_edit_key:
+                st.session_state.editing_appointment_key = None
             family_obj["appointments"] = [
                 item for item in family_obj["appointments"] if item["id"] != ap["id"]
             ]
             save_db(db_ref)
             st.rerun()
+
+    if st.session_state.editing_appointment_key == active_edit_key:
+        render_edit_appointment_panel(ap, family_obj, db_ref, edit_key=active_edit_key)
 
 
 # =============================================================================
@@ -1434,7 +1885,7 @@ with st.sidebar:
         f"""
         <div style="padding: 10px 4px 14px 4px; border-bottom: 1px solid rgba(0,240,255,0.3);">
             <div style="color:#ff2a85; font-weight:900; font-size:0.78rem; letter-spacing:1.5px;">QUARTIER GENERALE ATTIVO</div>
-            <div style="font-family:'Oswald',sans-serif; font-size:1.55rem; color:#fff;">{current_family_name}</div>
+            <div style="font-family:'Oswald',sans-serif; font-size:1.55rem; color:#fff;">{html.escape(current_family_name)}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1465,6 +1916,7 @@ with st.sidebar:
     st.markdown("---")
     if st.button("🚪 Cambia Famiglia / Esci", use_container_width=True):
         st.session_state.authenticated_family = None
+        st.session_state.editing_appointment_key = None
         st.rerun()
 
 # Header principale
@@ -1474,12 +1926,12 @@ st.markdown(
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
             <div>
                 <div style="color:#00f0ff; font-weight:800; font-size:0.8rem; letter-spacing:2px;">
-                    VICE FAMILY HUD // {current_family_name.upper()}
+                    VICE FAMILY HUD // {html.escape(current_family_name.upper())}
                 </div>
                 <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
             </div>
             <div style="text-align:right;">
-                <span class="hud-pill">👤 Utente: {st.session_state.active_user}</span>
+                <span class="hud-pill">👤 Utente: {html.escape(st.session_state.active_user)}</span>
                 <span class="hud-pill">📌 Missioni: {len(appointments)}</span>
             </div>
         </div>
@@ -1500,9 +1952,9 @@ if active_reminders:
         st.markdown(
             f"""
             <div class="reminder-alert">
-                🔔 <strong>PROMEMORIA MISSIONE ({ap['reminder'].upper()}):</strong>
-                <b>{ap['title']}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{ap['start_time']}</b>
-                presso <b>{place_info}</b> (Per: {', '.join(ap.get('assigned_to', []))})
+                🔔 <strong>PROMEMORIA MISSIONE ({html.escape(str(ap['reminder']).upper())}):</strong>
+                <b>{html.escape(str(ap['title']))}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{html.escape(str(ap['start_time']))}</b>
+                presso <b>{html.escape(str(place_info))}</b> (Per: {html.escape(', '.join(ap.get('assigned_to', [])))})
             </div>
             """,
             unsafe_allow_html=True,
@@ -1602,7 +2054,7 @@ if nav_page == "📅 Calendario Mensile":
 
 
 # =============================================================================
-# PAGINA 1: MAPPA MISSIONI GTA + LISTA APPUNTAMENTI + EXPORT EXCEL/PDF
+# PAGINA 1: MAPPA MISSIONI GTA + MAPPA NEURALE ONLINE + LISTA + EXPORT
 # =============================================================================
 elif nav_page == "🗺️ Mappa Missioni & Lista":
     col_filter1, col_filter2 = st.columns([2, 1])
@@ -1619,9 +2071,12 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
     visible_appointments = [
         ap for ap in filtered_appointments if show_completed or not ap.get("completed")
     ]
+    online_visible_appointments = [
+        ap for ap in visible_appointments if bool(ap.get("is_online"))
+    ]
 
     if view_mode in ["Mappa + Lista", "Solo Mappa GTA"]:
-        st.subheader("🗺️ Radar & Mappa Missioni")
+        st.subheader("🗺️ Radar Missioni & 🧠 Mappa Neurale Meeting Online")
 
         geo_items = [
             ap
@@ -1747,7 +2202,16 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
         </style>
         {map_html}
         """
-        components.html(dark_gta_wrapper, height=450, scrolling=False)
+
+        col_map_left, col_neural_right = st.columns([1.45, 1.0], gap="medium")
+        with col_map_left:
+            components.html(dark_gta_wrapper, height=450, scrolling=False)
+        with col_neural_right:
+            render_neural_map_box(
+                online_items=online_visible_appointments,
+                members_list=members,
+                height=450,
+            )
 
     if view_mode in ["Mappa + Lista", "Solo Lista"]:
         st.subheader("📋 Registro Missioni della Famiglia")
@@ -2302,10 +2766,10 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                     🕒 Stato Ultima Sincronizzazione
                 </div>
                 <div style="margin-top:6px; font-size:0.95rem; color:#ffffff;">
-                    <b>Data e ora:</b> {last_sync_dt} &nbsp;|&nbsp; <b>Modalità:</b> {last_sync_mode}
+                    <b>Data e ora:</b> {last_sync_dt} &nbsp;|&nbsp; <b>Modalità:</b> {html.escape(str(last_sync_mode))}
                 </div>
                 <div style="margin-top:4px; font-size:0.86rem; color:#d6ccf5;">
-                    <b>Esito:</b> {last_sync_status}
+                    <b>Esito:</b> {html.escape(str(last_sync_status))}
                 </div>
             </div>
             """,
