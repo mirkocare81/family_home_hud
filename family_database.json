@@ -3,10 +3,34 @@
     "Famiglia Rossi": {
       "password": "vice2026",
       "members": [
-        { "name": "Mirko", "role": "Admin", "color": "#00f0ff", "icon": "M" },
-        { "name": "Elena", "role": "Membro", "color": "#ff2a85", "icon": "E" },
-        { "name": "Leo", "role": "Membro", "color": "#ff9e00", "icon": "L" },
-        { "name": "Sofia", "role": "Membro", "color": "#b84dff", "icon": "S" }
+        {
+          "name": "Mirko",
+          "role": "Admin",
+          "color": "#00f0ff",
+          "icon": "M",
+          "phone": ""
+        },
+        {
+          "name": "Elena",
+          "role": "Membro",
+          "color": "#ff2a85",
+          "icon": "E",
+          "phone": ""
+        },
+        {
+          "name": "Leo",
+          "role": "Membro",
+          "color": "#ff9e00",
+          "icon": "L",
+          "phone": ""
+        },
+        {
+          "name": "Sofia",
+          "role": "Membro",
+          "color": "#b84dff",
+          "icon": "S",
+          "phone": ""
+        }
       ],
       "appointments": [
         {
@@ -20,19 +44,64 @@
           "lat": 45.5398,
           "lon": 10.2191,
           "reminder": "1 ora prima",
-          "assigned_to": ["Mirko", "Elena", "Leo"],
+          "assigned_to": [
+            "Mirko",
+            "Elena",
+            "Leo"
+          ],
           "notes": "Portare tessera sanitaria e radiografia precedente.",
-          "completed": false
+          "completed": false,
+          "wa_last_sent": ""
         }
-      ]
+      ],
+      "whatsapp_config": {
+        "phone_number_id": "123456789012345",
+        "access_token": "",
+        "api_version": "v27.0",
+        "mode": "text",
+        "template_name": "",
+        "language_code": "it"
+      }
     },
     "Famiglia Bianchi": {
       "password": "family2026",
       "members": [
-        { "name": "Marco", "role": "Admin", "color": "#00f0ff", "icon": "M" },
-        { "name": "Giulia", "role": "Membro", "color": "#ff2a85", "icon": "G" }
+        {
+          "name": "Marco",
+          "role": "Admin",
+          "color": "#00f0ff",
+          "icon": "M",
+          "phone": ""
+        },
+        {
+          "name": "Giulia",
+          "role": "Membro",
+          "color": "#ff2a85",
+          "icon": "G",
+          "phone": ""
+        }
       ],
-      "appointments": []
+      "appointments": [],
+      "whatsapp_config": {
+        "phone_number_id": "123456789012345",
+        "access_token": "",
+        "api_version": "v27.0",
+        "mode": "text",
+        "template_name": "",
+        "language_code": "it"
+      }
     }
+  },
+  "github_sync": {
+    "enabled": true,
+    "auto_sync_enabled": true,
+    "token": "",
+    "owner": "mirkocare81",
+    "repo": "family_home_hud",
+    "path": "family_database.json",
+    "branch": "main",
+    "last_sync": "",
+    "last_sync_mode": "",
+    "last_sync_status": ""
   }
 }
