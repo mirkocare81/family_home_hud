@@ -114,7 +114,8 @@
           "url": "https://meet.google.com/opi-rvbw-jyp?pli=1"
         }
       ],
-      "timezone": "Europe/Rome"
+      "timezone": "Europe/Rome",
+      "timezone_offset_hours": 0
     },
     "Famiglia Bianchi": {
       "password": "family2026",
@@ -144,7 +145,8 @@
         "language_code": "it"
       },
       "meeting_links": [],
-      "timezone": "Europe/Rome"
+      "timezone": "Europe/Rome",
+      "timezone_offset_hours": 0
     },
     "Famiglia Carè/Bonomini": {
       "password": "Family2026",
@@ -340,51 +342,10 @@
           "notes": "",
           "completed": false,
           "wa_last_sent": ""
-        },
-        {
-          "id": "MIS-06F8A3",
-          "title": "Colloquio Pavoni",
-          "category": "Famiglia",
-          "date": "2026-12-16",
-          "start_time": "17:00",
-          "end_time": "17:10",
-          "location": "Meeting Online",
-          "lat": null,
-          "lon": null,
-          "is_online": true,
-          "meeting_link": "https://meet.google.com/opi-rvbw-jyp",
-          "reminder": "30 minuti prima",
-          "assigned_to": [
-            "Mirko",
-            "Elisa"
-          ],
-          "notes": "",
-          "completed": false,
-          "wa_last_sent": ""
-        },
-        {
-          "id": "MIS-314B19",
-          "title": "Colloquio Zane",
-          "category": "Famiglia",
-          "date": "2026-12-18",
-          "start_time": "15:00",
-          "end_time": "15:10",
-          "location": "Meeting Online",
-          "lat": null,
-          "lon": null,
-          "is_online": true,
-          "meeting_link": "https://meet.google.com/rao-ojgm-eui",
-          "reminder": "30 minuti prima",
-          "assigned_to": [
-            "Mirko",
-            "Elisa"
-          ],
-          "notes": "",
-          "completed": false,
-          "wa_last_sent": ""
         }
       ],
-      "timezone": "Europe/Rome"
+      "timezone": "Europe/Rome",
+      "timezone_offset_hours": 1
     }
   },
   "github_sync": {
@@ -395,8 +356,8 @@
     "repo": "family_home_hud",
     "path": "family_database.json",
     "branch": "main",
-    "last_sync": "10/12/2026 09:13:59",
+    "last_sync": "10/12/2026 10:01:42",
     "last_sync_mode": "manuale",
-    "last_sync_status": "OK — Sincronizzato su GitHub (3ac651e)"
+    "last_sync_status": "OK — Sincronizzato su GitHub (f572f99)"
   }
 }
