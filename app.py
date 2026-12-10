@@ -2187,29 +2187,32 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
                         else:
                             st.warning("Indirizzo non trovato: modifica la missione o inserisci coordinate manuali.")
 
-        if geo_items:
-            avg_lat = sum(float(ap["lat"]) for ap in geo_items) / len(geo_items)
-            avg_lon = sum(float(ap["lon"]) for ap in geo_items) / len(geo_items)
+        coords_list = [(float(ap["lat"]), float(ap["lon"])) for ap in geo_items]
+        if coords_list:
+            avg_lat = sum(c[0] for c in coords_list) / len(coords_list)
+            avg_lon = sum(c[1] for c in coords_list) / len(coords_list)
+            init_zoom = 15 if len(coords_list) == 1 else 12
         else:
             avg_lat, avg_lon = 45.5398, 10.2191
+            init_zoom = 7
 
         gta_map = folium.Map(
             location=[avg_lat, avg_lon],
-            zoom_start=13 if geo_items else 7,
+            zoom_start=init_zoom,
             tiles=None,
         )
 
         folium.TileLayer(
             tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
             attr="Tiles &copy; Esri &mdash; Source: Esri, HERE, Garmin, USGS, Intermap, INCREMENT P, NRCAN, Esri Japan, METI, Esri China (Hong Kong), Esri (Thailand), TomTom",
-            name="Esri Street",
+            name="Vice City Radar",
             overlay=False,
             control=False,
         ).add_to(gta_map)
 
         for ap in geo_items:
             cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": "#ff2a85", "badge": "M"})
-            marker_color = "#555566" if ap.get("completed") else cat_info["color"]
+            marker_color = "#6b7280" if ap.get("completed") else cat_info["color"]
             badge_char = "✓" if ap.get("completed") else cat_info["badge"]
             try:
                 date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
@@ -2217,19 +2220,20 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
                 date_it = ap.get("date", "")
 
             popup_html = f"""
-            <div style="font-family: Arial, sans-serif; background:#120b24; color:#ffffff;
-                        border:2px solid {marker_color}; border-radius:8px; padding:10px; min-width:230px;">
-                <div style="color:{marker_color}; font-weight:800; font-size:11px; text-transform:uppercase;">
+            <div style="font-family: Arial, sans-serif; background:#140929; color:#ffffff;
+                        border:2px solid {marker_color}; box-shadow:0 0 14px {marker_color}66;
+                        border-radius:10px; padding:10px; min-width:230px;">
+                <div style="color:{marker_color}; font-weight:800; font-size:11px; text-transform:uppercase; letter-spacing:1px;">
                     MISSIONE // {ap.get('category', 'Famiglia')}
                 </div>
                 <div style="font-size:15px; font-weight:800; margin:3px 0 6px 0;">{ap['title']}</div>
-                <div style="font-size:12px; color:#d6ccf5;">
+                <div style="font-size:12px; color:#e6dcff;">
                     📅 <b>{date_it}</b> | ⏰ <b>{ap['start_time']} - {ap['end_time']}</b><br>
                     📍 {ap['location']}<br>
                     🔔 Promemoria: <b>{ap['reminder']}</b><br>
                     👥 Per: <b>{', '.join(ap.get('assigned_to', []))}</b>
                 </div>
-                <div style="margin-top:6px; padding-top:6px; border-top:1px solid #332659; font-size:11px; color:#ffdf9e;">
+                <div style="margin-top:6px; padding-top:6px; border-top:1px solid #3c226b; font-size:11px; color:#ffbe4f;">
                     📝 {ap.get('notes') or 'Nessuna nota aggiuntiva'}
                 </div>
             </div>
@@ -2237,12 +2241,13 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
 
             icon_html = f"""
             <div style="
-                width: 34px; height: 34px;
-                background: #090514;
+                width: 36px; height: 36px;
+                background: radial-gradient(circle at 30% 30%, #241047, #090414);
                 border: 3px solid {marker_color};
-                box-shadow: 0 0 14px {marker_color};
+                box-shadow: 0 0 16px {marker_color}, 0 0 6px #00f0ff66;
                 border-radius: 50%;
-                color: {marker_color};
+                color: #ffffff;
+                text-shadow: 0 0 8px {marker_color};
                 font-weight: 900;
                 font-size: 15px;
                 display: flex;
@@ -2260,34 +2265,64 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
                 icon=folium.DivIcon(html=icon_html),
             ).add_to(gta_map)
 
+        fit_bounds_script = ""
+        if len(coords_list) >= 2:
+            lats = [c[0] for c in coords_list]
+            lons = [c[1] for c in coords_list]
+            min_lat, max_lat = min(lats), max(lats)
+            min_lon, max_lon = min(lons), max(lons)
+            if abs(max_lat - min_lat) < 0.002 and abs(max_lon - min_lon) < 0.002:
+                min_lat -= 0.004
+                max_lat += 0.004
+                min_lon -= 0.004
+                max_lon += 0.004
+            map_js_var = gta_map.get_name()
+            fit_bounds_script = f"""
+            <script>
+                window.addEventListener('load', function() {{
+                    setTimeout(function() {{
+                        var mapObj = {map_js_var};
+                        if (mapObj && typeof mapObj.fitBounds === 'function') {{
+                            mapObj.fitBounds(
+                                [[{min_lat:.6f}, {min_lon:.6f}], [{max_lat:.6f}, {max_lon:.6f}]],
+                                {{ padding: [42, 42], maxZoom: 15 }}
+                            );
+                        }}
+                    }}, 120);
+                }});
+            </script>
+            """
+
         map_html = gta_map.get_root().render()
-        dark_gta_wrapper = f"""
+        gta_vi_radar_wrapper = f"""
         <style>
             html, body {{
                 margin: 0;
                 padding: 0;
                 width: 100%;
                 height: 100%;
-                background: #080510;
+                background: #090414;
                 overflow: hidden;
                 border-radius: 12px;
             }}
             .leaflet-tile-pane {{
-                filter: invert(92%) hue-rotate(180deg) brightness(95%) contrast(110%);
+                filter: invert(100%) hue-rotate(255deg) saturate(195%) brightness(92%) contrast(116%);
             }}
             .leaflet-container {{
-                background: #080510 !important;
+                background: #0d051c !important;
                 border: 2px solid #ff2a85;
+                box-shadow: 0 0 22px rgba(255, 42, 133, 0.35), inset 0 0 18px rgba(0, 240, 255, 0.16);
                 border-radius: 12px;
                 box-sizing: border-box;
             }}
         </style>
         {map_html}
+        {fit_bounds_script}
         """
 
         col_map_left, col_neural_right = st.columns([1.45, 1.0], gap="medium")
         with col_map_left:
-            components.html(dark_gta_wrapper, height=450, scrolling=False)
+            components.html(gta_vi_radar_wrapper, height=450, scrolling=False)
         with col_neural_right:
             render_neural_map_box(
                 online_items=online_visible_appointments,
