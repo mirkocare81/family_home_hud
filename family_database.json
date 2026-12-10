@@ -150,8 +150,8 @@
         "phone_number_id": "123456789012345",
         "access_token": "",
         "api_version": "v27.0",
-        "mode": "text",
-        "template_name": "",
+        "mode": "template",
+        "template_name": "Promemoria Evento Famiglia",
         "language_code": "it"
       },
       "meeting_links": [],
