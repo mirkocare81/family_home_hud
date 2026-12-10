@@ -1,4 +1,6 @@
 import base64
+import csv
+import io
 import json
 import os
 import sqlite3
@@ -12,8 +14,11 @@ import pandas as pd
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
+from fpdf import FPDF
 from geopy.exc import GeocoderServiceError, GeocoderTimedOut
 from geopy.geocoders import Nominatim
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 from streamlit_calendar import calendar
 
 from whatsapp_cloud import (
@@ -86,6 +91,19 @@ CATEGORY_STYLES = {
     "Lavoro / Commissioni": {"color": "#b84dff", "badge": "$"},
     "Evento / Tempo Libero": {"color": "#00ff9d", "badge": "★"},
 }
+
+CSV_TEMPLATE_COLUMNS = [
+    "title",
+    "category",
+    "date",
+    "start_time",
+    "end_time",
+    "location",
+    "reminder",
+    "assigned_to",
+    "notes",
+    "completed",
+]
 
 DB_IO_LOCK = threading.Lock()
 
@@ -489,6 +507,343 @@ def geocode_address(address: str):
 
 
 # -----------------------------------------------------------------------------
+# ESPORTAZIONE EXCEL / PDF & IMPORTAZIONE TEMPLATE CSV
+# -----------------------------------------------------------------------------
+def _appointments_to_export_rows(appointments_list: list) -> list[dict]:
+    rows = []
+    for ap in appointments_list:
+        try:
+            date_it = datetime.strptime(ap.get("date", ""), "%Y-%m-%d").strftime("%d/%m/%Y")
+        except Exception:
+            date_it = ap.get("date", "")
+        rows.append(
+            {
+                "ID": ap.get("id", ""),
+                "Data": date_it,
+                "Inizio": ap.get("start_time", ""),
+                "Fine": ap.get("end_time", ""),
+                "Categoria": ap.get("category", ""),
+                "Titolo": ap.get("title", ""),
+                "Luogo": ap.get("location", ""),
+                "Assegnati": ", ".join(ap.get("assigned_to", [])),
+                "Promemoria": ap.get("reminder", ""),
+                "Stato": "Completata" if ap.get("completed") else "Attiva",
+                "Note": ap.get("notes", ""),
+            }
+        )
+    return rows
+
+
+def build_events_excel_bytes(appointments_list: list, family_name: str) -> bytes:
+    rows = _appointments_to_export_rows(appointments_list)
+    df = pd.DataFrame(
+        rows,
+        columns=[
+            "ID",
+            "Data",
+            "Inizio",
+            "Fine",
+            "Categoria",
+            "Titolo",
+            "Luogo",
+            "Assegnati",
+            "Promemoria",
+            "Stato",
+            "Note",
+        ],
+    )
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        sheet_name = "Missioni_Eventi"
+        df.to_excel(writer, index=False, sheet_name=sheet_name, startrow=2)
+        ws = writer.sheets[sheet_name]
+
+        ws["A1"] = f"VICE FAMILY — Registro Eventi ({family_name})"
+        ws["A1"].font = Font(name="Calibri", size=14, bold=True, color="1F1135")
+        ws["A2"] = f"Esportato il {datetime.now().strftime('%d/%m/%Y %H:%M')} — Totale eventi: {len(rows)}"
+        ws["A2"].font = Font(name="Calibri", size=10, italic=True, color="555555")
+
+        header_fill = PatternFill(start_color="241445", end_color="241445", fill_type="solid")
+        header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+        zebra_fill = PatternFill(start_color="F6F4FA", end_color="F6F4FA", fill_type="solid")
+
+        for col_idx in range(1, len(df.columns) + 1):
+            cell = ws.cell(row=3, column=col_idx)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+
+        for row_idx in range(4, 4 + len(df)):
+            for col_idx in range(1, len(df.columns) + 1):
+                c = ws.cell(row=row_idx, column=col_idx)
+                c.alignment = Alignment(vertical="top", wrap_text=True)
+                if row_idx % 2 == 1:
+                    c.fill = zebra_fill
+
+        for col_idx, col_name in enumerate(df.columns, start=1):
+            max_len = max(
+                [len(str(col_name))] + [len(str(val)) for val in df[col_name].tolist()]
+            )
+            ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 4, 12), 42)
+
+        ws.freeze_panes = "A4"
+
+    return output.getvalue()
+
+
+def _pdf_safe_text(val: str) -> str:
+    """Converte caratteri non Latin-1 (es. emoji o virgolette tipografiche) per FPDF standard."""
+    if val is None:
+        return ""
+    s = str(val).replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"').replace("—", "-")
+    return s.encode("latin-1", "replace").decode("latin-1")
+
+
+def build_events_pdf_bytes(appointments_list: list, family_name: str, active_user: str) -> bytes:
+    rows = _appointments_to_export_rows(appointments_list)
+    pdf = FPDF(orientation="L", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=12)
+    pdf.add_page()
+
+    # Intestazione
+    pdf.set_fill_color(24, 14, 48)
+    pdf.rect(10, 10, 277, 18, style="F")
+    pdf.set_xy(14, 13)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(0, 6, _pdf_safe_text(f"VICE FAMILY // Lista Eventi & Missioni - {family_name}"), ln=True)
+    pdf.set_x(14)
+    pdf.set_font("Helvetica", "", 9)
+    pdf.set_text_color(190, 235, 255)
+    pdf.cell(
+        0,
+        5,
+        _pdf_safe_text(
+            f"Filtro utente: {active_user} | Esportato il: {datetime.now().strftime('%d/%m/%Y %H:%M')} | Totale: {len(rows)}"
+        ),
+        ln=True,
+    )
+    pdf.ln(6)
+
+    headers = ["Data", "Orario", "Categoria", "Titolo", "Luogo", "Assegnati", "Promemoria", "Stato"]
+    widths = [24, 24, 34, 54, 52, 38, 31, 20]
+
+    def _draw_table_header():
+        pdf.set_fill_color(45, 25, 82)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 8.5)
+        for h, w in zip(headers, widths):
+            pdf.cell(w, 7, _pdf_safe_text(h), border=1, align="C", fill=True)
+        pdf.ln()
+
+    _draw_table_header()
+
+    pdf.set_font("Helvetica", "", 8)
+    for idx, r in enumerate(rows):
+        if pdf.get_y() > 182:
+            pdf.add_page()
+            _draw_table_header()
+            pdf.set_font("Helvetica", "", 8)
+
+        fill = idx % 2 == 1
+        if fill:
+            pdf.set_fill_color(245, 243, 250)
+        else:
+            pdf.set_fill_color(255, 255, 255)
+        pdf.set_text_color(25, 25, 35)
+
+        vals = [
+            r["Data"],
+            f"{r['Inizio']}-{r['Fine']}",
+            r["Categoria"][:20],
+            r["Titolo"][:32],
+            r["Luogo"][:30],
+            r["Assegnati"][:22],
+            r["Promemoria"][:18],
+            r["Stato"],
+        ]
+        for v, w in zip(vals, widths):
+            pdf.cell(w, 6.5, _pdf_safe_text(v), border=1, align="L", fill=fill)
+        pdf.ln()
+
+        if r["Note"]:
+            pdf.set_text_color(95, 95, 110)
+            pdf.set_font("Helvetica", "I", 7.5)
+            pdf.cell(sum(widths), 5.5, _pdf_safe_text(f"   Note: {r['Note'][:145]}"), border=1, fill=fill)
+            pdf.ln()
+            pdf.set_font("Helvetica", "", 8)
+
+    raw_pdf = pdf.output(dest="S")
+    if isinstance(raw_pdf, str):
+        return raw_pdf.encode("latin-1")
+    return bytes(raw_pdf)
+
+
+def generate_csv_template_bytes(member_names: list[str]) -> bytes:
+    sample_members = ";".join(member_names[:2]) if member_names else "Mirko;Elena"
+    sample_date = str(date.today() + timedelta(days=2))
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=";")
+    writer.writerow(CSV_TEMPLATE_COLUMNS)
+    writer.writerow(
+        [
+            "Allenamento Calcio",
+            "Scuola / Sport",
+            sample_date,
+            "17:30",
+            "19:00",
+            "Campo Sportivo Via Roma, Brescia",
+            "1 ora prima",
+            sample_members,
+            "Portare borsone e borraccia",
+            "NO",
+        ]
+    )
+    writer.writerow(
+        [
+            "Cena Famiglia",
+            "Famiglia",
+            sample_date,
+            "20:30",
+            "22:30",
+            "Piazza Vittoria, Brescia",
+            "30 minuti prima",
+            ";".join(member_names) if member_names else "Mirko",
+            "Prenotato tavolo ore 20:30",
+            "NO",
+        ]
+    )
+    return buf.getvalue().encode("utf-8-sig")
+
+
+def _parse_flexible_date(raw_date: str) -> str:
+    txt = (raw_date or "").strip()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(txt, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    raise ValueError(f"Formato data non valido: '{txt}' (usa YYYY-MM-DD oppure DD/MM/YYYY)")
+
+
+def _parse_flexible_time(raw_time: str, fallback: str) -> str:
+    txt = (raw_time or "").strip()
+    if not txt:
+        return fallback
+    for fmt in ("%H:%M", "%H:%M:%S", "%H.%M"):
+        try:
+            return datetime.strptime(txt, fmt).strftime("%H:%M")
+        except ValueError:
+            continue
+    raise ValueError(f"Formato orario non valido: '{txt}' (usa HH:MM)")
+
+
+def import_events_from_csv(
+    uploaded_file,
+    family_obj: dict,
+    member_names: list[str],
+    auto_geocode: bool = False,
+) -> tuple[int, list[str]]:
+    raw_bytes = uploaded_file.getvalue()
+    text = None
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            text = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        return 0, ["Impossibile decodificare il file CSV (usa codifica UTF-8)."]
+
+    sample = text[:2048]
+    delimiter = ";" if sample.count(";") >= sample.count(",") else ","
+    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+
+    if not reader.fieldnames:
+        return 0, ["Il file CSV è vuoto o privo di intestazioni."]
+
+    normalized_headers = {h.strip().lower(): h for h in reader.fieldnames if h}
+    required_cols = {"title", "date"}
+    if not required_cols.issubset(set(normalized_headers.keys())):
+        return 0, [
+            f"Colonne obbligatorie mancanti nel CSV: {sorted(required_cols)}. Scarica e usa il template CSV."
+        ]
+
+    imported_count = 0
+    errors = []
+
+    for row_idx, row in enumerate(reader, start=2):
+        def _col(col_name: str) -> str:
+            orig_key = normalized_headers.get(col_name)
+            return str(row.get(orig_key, "") or "").strip() if orig_key else ""
+
+        title = _col("title")
+        raw_date = _col("date")
+        if not title and not raw_date:
+            continue
+        if not title:
+            errors.append(f"Riga {row_idx}: campo 'title' mancante.")
+            continue
+
+        try:
+            parsed_date = _parse_flexible_date(raw_date)
+            start_t = _parse_flexible_time(_col("start_time"), "09:00")
+            end_t = _parse_flexible_time(_col("end_time"), "10:00")
+        except ValueError as ve:
+            errors.append(f"Riga {row_idx} ('{title}'): {ve}")
+            continue
+
+        cat = _col("category")
+        if cat not in CATEGORY_STYLES:
+            cat = "Famiglia"
+
+        rem = _col("reminder")
+        if rem not in REMINDER_OPTIONS:
+            rem = "1 ora prima"
+
+        raw_assigned = _col("assigned_to")
+        if raw_assigned:
+            sep = ";" if ";" in raw_assigned else ","
+            candidates = [x.strip() for x in raw_assigned.split(sep) if x.strip()]
+            valid_assigned = [c for c in candidates if c in member_names]
+            if not valid_assigned:
+                valid_assigned = list(member_names)
+        else:
+            valid_assigned = list(member_names)
+
+        location = _col("location") or "Luogo non specificato"
+        notes = _col("notes")
+        comp_raw = _col("completed").lower()
+        completed = comp_raw in ("1", "true", "si", "sì", "yes", "completata")
+
+        lat, lon = None, None
+        if auto_geocode and location != "Luogo non specificato":
+            lat, lon = geocode_address(location)
+
+        family_obj["appointments"].append(
+            {
+                "id": f"MIS-{uuid.uuid4().hex[:6].upper()}",
+                "title": title,
+                "category": cat,
+                "date": parsed_date,
+                "start_time": start_t,
+                "end_time": end_t,
+                "location": location,
+                "lat": lat,
+                "lon": lon,
+                "reminder": rem,
+                "assigned_to": valid_assigned,
+                "notes": notes,
+                "completed": completed,
+                "wa_last_sent": "",
+            }
+        )
+        imported_count += 1
+
+    return imported_count, errors
+
+
+# -----------------------------------------------------------------------------
 # CSS STILE GTA VI / VICE CITY HUD + CALENDARIO
 # -----------------------------------------------------------------------------
 def inject_gta_vi_css() -> None:
@@ -636,7 +991,8 @@ def inject_gta_vi_css() -> None:
             overflow-wrap: anywhere !important;
         }
 
-        div.stButton > button {
+        div.stButton > button,
+        div.stDownloadButton > button {
             background: linear-gradient(90deg, #ff2a85 0%, #ff7b00 100%);
             color: #ffffff;
             font-family: 'Oswald', sans-serif;
@@ -1095,7 +1451,7 @@ if nav_page == "📅 Calendario Mensile":
 
 
 # =============================================================================
-# PAGINA 1: MAPPA MISSIONI GTA + LISTA APPUNTAMENTI
+# PAGINA 1: MAPPA MISSIONI GTA + LISTA APPUNTAMENTI + EXPORT EXCEL/PDF
 # =============================================================================
 elif nav_page == "🗺️ Mappa Missioni & Lista":
     col_filter1, col_filter2 = st.columns([2, 1])
@@ -1240,6 +1596,36 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
 
     if view_mode in ["Mappa + Lista", "Solo Lista"]:
         st.subheader("📋 Registro Missioni della Famiglia")
+
+        if visible_appointments:
+            exp_c1, exp_c2, _ = st.columns([1.4, 1.4, 3.2])
+            safe_fam_slug = "".join(c if c.isalnum() else "_" for c in current_family_name).strip("_")
+            date_tag = datetime.now().strftime("%Y%m%d")
+
+            with exp_c1:
+                excel_bytes = build_events_excel_bytes(visible_appointments, current_family_name)
+                st.download_button(
+                    label="📊 Esporta Lista Excel (.xlsx)",
+                    data=excel_bytes,
+                    file_name=f"eventi_{safe_fam_slug}_{date_tag}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                )
+
+            with exp_c2:
+                pdf_bytes = build_events_pdf_bytes(
+                    visible_appointments,
+                    current_family_name,
+                    st.session_state.active_user,
+                )
+                st.download_button(
+                    label="📄 Esporta Lista PDF (.pdf)",
+                    data=pdf_bytes,
+                    file_name=f"eventi_{safe_fam_slug}_{date_tag}.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                )
+
         if not visible_appointments:
             st.info("Nessun appuntamento trovato per questo filtro.")
         else:
@@ -1248,113 +1634,155 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
 
 
 # =============================================================================
-# PAGINA 2: AGGIUNGI NUOVO APPUNTAMENTO / MISSIONE
+# PAGINA 2: AGGIUNGI NUOVO APPUNTAMENTO / MISSIONE (SINGOLO O DA TEMPLATE CSV)
 # =============================================================================
 elif nav_page == "➕ Nuova Missione / Appuntamento":
-    st.subheader("➕ Crea Nuova Missione Familiare")
+    tab_single, tab_csv = st.tabs(["➕ Singolo Appuntamento", "📥 Importa da Template CSV"])
 
-    with st.form("new_mission_form", clear_on_submit=True):
-        c1, c2 = st.columns([2, 1])
-        with c1:
-            title = st.text_input("🎯 Titolo Appuntamento / Missione *", placeholder="Es. Allenamento Calcio / Cena dai Nonni")
-        with c2:
-            category = st.selectbox("🏷️ Categoria Icona Mappa", options=list(CATEGORY_STYLES.keys()))
+    with tab_single:
+        st.subheader("➕ Crea Nuova Missione Familiare")
 
-        d1, d2, d3 = st.columns(3)
-        with d1:
-            ap_date = st.date_input("📅 Data", value=date.today(), format="DD/MM/YYYY")
-        with d2:
-            start_t = st.time_input("⏰ Orario Inizio", value=time(17, 0))
-        with d3:
-            end_t = st.time_input("🏁 Orario Fine", value=time(18, 0))
+        with st.form("new_mission_form", clear_on_submit=True):
+            c1, c2 = st.columns([2, 1])
+            with c1:
+                title = st.text_input("🎯 Titolo Appuntamento / Missione *", placeholder="Es. Allenamento Calcio / Cena dai Nonni")
+            with c2:
+                category = st.selectbox("🏷️ Categoria Icona Mappa", options=list(CATEGORY_STYLES.keys()))
 
-        l1, l2 = st.columns([2, 1])
-        with l1:
-            location = st.text_input(
-                "📍 Luogo (Indirizzo o Città per il marker sulla mappa)",
-                placeholder="Es. Via Roma 10, Brescia",
+            d1, d2, d3 = st.columns(3)
+            with d1:
+                ap_date = st.date_input("📅 Data", value=date.today(), format="DD/MM/YYYY")
+            with d2:
+                start_t = st.time_input("⏰ Orario Inizio", value=time(17, 0))
+            with d3:
+                end_t = st.time_input("🏁 Orario Fine", value=time(18, 0))
+
+            l1, l2 = st.columns([2, 1])
+            with l1:
+                location = st.text_input(
+                    "📍 Luogo (Indirizzo o Città per il marker sulla mappa)",
+                    placeholder="Es. Via Roma 10, Brescia",
+                )
+            with l2:
+                reminder = st.selectbox(
+                    "🔔 Promemoria",
+                    options=REMINDER_OPTIONS,
+                    index=5,
+                )
+
+            assigned_to = st.multiselect(
+                "👥 A quali membri della famiglia deve comparire ed essere ricordato? *",
+                options=member_names,
+                default=member_names,
             )
-        with l2:
-            reminder = st.selectbox(
-                "🔔 Promemoria",
-                options=REMINDER_OPTIONS,
-                index=5,
+
+            notes = st.text_area(
+                "📝 Note della missione",
+                placeholder="Inserisci dettagli utili, documenti da portare, codice citofono...",
             )
 
-        assigned_to = st.multiselect(
-            "👥 A quali membri della famiglia deve comparire ed essere ricordato? *",
-            options=member_names,
-            default=member_names,
-        )
+            send_wa_now = st.checkbox("📲 Invia subito notifica WhatsApp Cloud API ai membri assegnati", value=False)
 
-        notes = st.text_area(
-            "📝 Note della missione",
-            placeholder="Inserisci dettagli utili, documenti da portare, codice citofono...",
-        )
+            with st.expander("🧭 Coordinate GPS manuali (opzionale)"):
+                g1, g2 = st.columns(2)
+                manual_lat = g1.text_input("Latitudine (es. 45.5398)", value="")
+                manual_lon = g2.text_input("Longitudine (es. 10.2191)", value="")
 
-        send_wa_now = st.checkbox("📲 Invia subito notifica WhatsApp Cloud API ai membri assegnati", value=False)
+            submitted = st.form_submit_button("🚀 SALVA MISSIONE SULLA MAPPA", use_container_width=True)
 
-        with st.expander("🧭 Coordinate GPS manuali (opzionale)"):
-            g1, g2 = st.columns(2)
-            manual_lat = g1.text_input("Latitudine (es. 45.5398)", value="")
-            manual_lon = g2.text_input("Longitudine (es. 10.2191)", value="")
-
-        submitted = st.form_submit_button("🚀 SALVA MISSIONE SULLA MAPPA", use_container_width=True)
-
-        if submitted:
-            if not title.strip():
-                st.error("Inserisci il titolo dell'appuntamento.")
-            elif not assigned_to:
-                st.error("Seleziona almeno un membro della famiglia a cui assegnare l'appuntamento.")
-            elif end_t < start_t:
-                st.error("L'orario di fine non può essere precedente all'orario di inizio.")
-            else:
-                lat, lon = None, None
-                if manual_lat.strip() and manual_lon.strip():
-                    try:
-                        lat = float(manual_lat.strip().replace(",", "."))
-                        lon = float(manual_lon.strip().replace(",", "."))
-                    except ValueError:
-                        st.warning("Coordinate manuali non valide, provo con la ricerca automatica dell'indirizzo.")
-
-                if lat is None and location.strip():
-                    with st.spinner("Localizzazione punto missione sul radar..."):
-                        lat, lon = geocode_address(location.strip())
-
-                new_ap = {
-                    "id": f"MIS-{uuid.uuid4().hex[:6].upper()}",
-                    "title": title.strip(),
-                    "category": category,
-                    "date": str(ap_date),
-                    "start_time": start_t.strftime("%H:%M"),
-                    "end_time": end_t.strftime("%H:%M"),
-                    "location": location.strip() or "Luogo non specificato",
-                    "lat": lat,
-                    "lon": lon,
-                    "reminder": reminder,
-                    "assigned_to": assigned_to,
-                    "notes": notes.strip(),
-                    "completed": False,
-                    "wa_last_sent": "",
-                }
-
-                if send_wa_now:
-                    wa_results = notify_appointment_whatsapp(new_ap, family_obj)
-                    for m_name, ok, detail in wa_results:
-                        if ok:
-                            st.success(f"WhatsApp {m_name}: {detail}")
-                        else:
-                            st.warning(f"WhatsApp {m_name}: {detail}")
-
-                family_obj["appointments"].append(new_ap)
-                save_db(db)
-
-                if lat is not None:
-                    st.success(f"Missione '{title}' salvata e posizionata sulla mappa!")
+            if submitted:
+                if not title.strip():
+                    st.error("Inserisci il titolo dell'appuntamento.")
+                elif not assigned_to:
+                    st.error("Seleziona almeno un membro della famiglia a cui assegnare l'appuntamento.")
+                elif end_t < start_t:
+                    st.error("L'orario di fine non può essere precedente all'orario di inizio.")
                 else:
-                    st.warning(
-                        f"Missione '{title}' salvata! Indirizzo non geocodificato automaticamente: potrai localizzarlo dalla mappa o inserire coordinate GPS."
+                    lat, lon = None, None
+                    if manual_lat.strip() and manual_lon.strip():
+                        try:
+                            lat = float(manual_lat.strip().replace(",", "."))
+                            lon = float(manual_lon.strip().replace(",", "."))
+                        except ValueError:
+                            st.warning("Coordinate manuali non valide, provo con la ricerca automatica dell'indirizzo.")
+
+                    if lat is None and location.strip():
+                        with st.spinner("Localizzazione punto missione sul radar..."):
+                            lat, lon = geocode_address(location.strip())
+
+                    new_ap = {
+                        "id": f"MIS-{uuid.uuid4().hex[:6].upper()}",
+                        "title": title.strip(),
+                        "category": category,
+                        "date": str(ap_date),
+                        "start_time": start_t.strftime("%H:%M"),
+                        "end_time": end_t.strftime("%H:%M"),
+                        "location": location.strip() or "Luogo non specificato",
+                        "lat": lat,
+                        "lon": lon,
+                        "reminder": reminder,
+                        "assigned_to": assigned_to,
+                        "notes": notes.strip(),
+                        "completed": False,
+                        "wa_last_sent": "",
+                    }
+
+                    if send_wa_now:
+                        wa_results = notify_appointment_whatsapp(new_ap, family_obj)
+                        for m_name, ok, detail in wa_results:
+                            if ok:
+                                st.success(f"WhatsApp {m_name}: {detail}")
+                            else:
+                                st.warning(f"WhatsApp {m_name}: {detail}")
+
+                    family_obj["appointments"].append(new_ap)
+                    save_db(db)
+
+                    if lat is not None:
+                        st.success(f"Missione '{title}' salvata e posizionata sulla mappa!")
+                    else:
+                        st.warning(
+                            f"Missione '{title}' salvata! Indirizzo non geocodificato automaticamente: potrai localizzarlo dalla mappa o inserire coordinate GPS."
+                        )
+
+    with tab_csv:
+        st.subheader("📥 Caricamento Massivo Eventi via Template CSV")
+        st.markdown(
+            "1. Scarica il **Template CSV** qui sotto.\n"
+            "2. Compila una riga per ogni evento (`date` in formato `YYYY-MM-DD` o `DD/MM/YYYY`, `assigned_to` con i nomi dei membri separati da `;`).\n"
+            "3. Carica il file CSV compilato per importare tutti gli eventi nel calendario e nella lista."
+        )
+
+        tpl_bytes = generate_csv_template_bytes(member_names)
+        st.download_button(
+            label="⬇️ Scarica Template CSV",
+            data=tpl_bytes,
+            file_name="template_eventi_vice_family.csv",
+            mime="text/csv",
+        )
+
+        st.markdown("---")
+        uploaded_csv = st.file_uploader("Carica il file CSV compilato", type=["csv"])
+        geo_on_import = st.checkbox(
+            "Localizza automaticamente gli indirizzi sulla mappa durante l'importazione (richiede qualche secondo in più)",
+            value=False,
+        )
+
+        if uploaded_csv is not None:
+            if st.button("🚀 Importa Eventi dal CSV", use_container_width=True):
+                with st.spinner("Importazione eventi in corso..."):
+                    imported_n, import_errors = import_events_from_csv(
+                        uploaded_file=uploaded_csv,
+                        family_obj=family_obj,
+                        member_names=member_names,
+                        auto_geocode=geo_on_import,
                     )
+                if imported_n > 0:
+                    save_db(db)
+                    st.success(f"Importati con successo {imported_n} eventi in '{current_family_name}'!")
+                if import_errors:
+                    for err_msg in import_errors:
+                        st.warning(err_msg)
 
 
 # =============================================================================
