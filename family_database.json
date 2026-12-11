@@ -120,7 +120,7 @@
           "color": "#00f0ff",
           "icon": "M",
           "password_hash": "sha256$badaccaf6b44c2a9$30860a6e90014b36a31e490054700e6315fc19c5b8146a8d2773cdbe3b0273fa",
-          "pushover_user_key": ""
+          "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw"
         },
         {
           "name": "Elisa",
@@ -128,7 +128,7 @@
           "color": "#e873ff",
           "icon": "E",
           "password_hash": "sha256$1f259cd3bef7e18c$565de6ab8555e76a43a8bb8a1ff56d5b1166020f4373aca2617091e2397d812f",
-          "pushover_user_key": ""
+          "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw"
         },
         {
           "name": "Lorenzo",
@@ -136,7 +136,7 @@
           "color": "#2c75ff",
           "icon": "L",
           "password_hash": "sha256$43eb5a881ea05766$528d418c2d5ff21534e801ce6304b65cb6587303ab703d6d2084860659bb4b6f",
-          "pushover_user_key": ""
+          "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw"
         },
         {
           "name": "Giulia",
@@ -144,7 +144,7 @@
           "color": "#fb85ff",
           "icon": "G",
           "password_hash": "sha256$f797fd5147661dd2$45a17f389164003847a9993eb11e99b045eddaa0b627dda0d8aecf3718421f9f",
-          "pushover_user_key": ""
+          "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw"
         }
       ],
       "appointments": [
