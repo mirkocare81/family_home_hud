@@ -486,6 +486,7 @@ def _build_default_family_entry(
                 "notes": "Portare tessera sanitaria e radiografia precedente.",
                 "completed": False,
                 "push_last_sent": "",
+                "reminder_push_sent": {},
             }
         ]
     return {
@@ -650,6 +651,8 @@ def _normalize_db_structure(data: dict) -> dict:
             ap.pop("wa_last_sent", None)
             ap.setdefault("is_online", False)
             ap.setdefault("meeting_link", "")
+            raw_sent_map = ap.get("reminder_push_sent")
+            ap["reminder_push_sent"] = dict(raw_sent_map) if isinstance(raw_sent_map, dict) else {}
     return data
 
 
@@ -1444,6 +1447,7 @@ def import_events_from_csv(
                 "notes": notes,
                 "completed": completed,
                 "push_last_sent": "",
+                "reminder_push_sent": {},
             }
         )
         imported_count += 1
@@ -1761,7 +1765,7 @@ inject_gta_vi_css(active_style_source)
 
 
 # -----------------------------------------------------------------------------
-# HELPER PROMEMORIA, PUSHOVER, MODIFICA & CARD APPUNTAMENTO
+# HELPER PROMEMORIA, PUSHOVER (MANUALE & AUTO NON DUPLICATO), MODIFICA & CARD
 # -----------------------------------------------------------------------------
 def get_active_reminders(appointments: list, user_filter: str, family_obj: dict | None = None) -> list:
     now = family_now(family_obj)
@@ -1785,7 +1789,11 @@ def get_active_reminders(appointments: list, user_filter: str, family_obj: dict 
     return triggered
 
 
-def notify_appointment_pushover(ap: dict, family_obj: dict) -> list[tuple[str, bool, str]]:
+def notify_appointment_pushover(
+    ap: dict,
+    family_obj: dict,
+    is_auto_reminder: bool = False,
+) -> list[tuple[str, bool, str]]:
     """Invia notifica Pushover ai membri assegnati (usando chiave utente o chiave predefinita/gruppo)."""
     po_cfg = family_obj.get("pushover_config", {})
     api_token, default_user_key = get_resolved_pushover_credentials(po_cfg)
@@ -1808,6 +1816,17 @@ def notify_appointment_pushover(ap: dict, family_obj: dict) -> list[tuple[str, b
     members_by_name = {m["name"]: m for m in family_obj.get("members", [])}
     results = []
 
+    header_prefix = (
+        f"Promemoria ({ap.get('reminder')}) per"
+        if is_auto_reminder
+        else "Missione assegnata a"
+    )
+    push_title = (
+        f"VICE REMINDER // {ap.get('title', 'Missione')}"
+        if is_auto_reminder
+        else f"VICE FAMILY // {ap.get('title', 'Missione')}"
+    )
+
     for member_name in ap.get("assigned_to", []):
         m_info = members_by_name.get(member_name, {})
         target_key = str(m_info.get("pushover_user_key") or "").strip() or default_user_key
@@ -1816,7 +1835,7 @@ def notify_appointment_pushover(ap: dict, family_obj: dict) -> list[tuple[str, b
             continue
 
         msg = (
-            f"Ciao {member_name}, missione assegnata:\n"
+            f"Ciao {member_name}, {header_prefix}:\n"
             f"• Evento: {ap.get('title')} [{ap.get('category', 'Famiglia')}]\n"
             f"• Quando: {date_it} {ap.get('start_time')} - {ap.get('end_time')} ({tz_label})\n"
             f"• Dove/Call: {place_line}\n"
@@ -1827,7 +1846,7 @@ def notify_appointment_pushover(ap: dict, family_obj: dict) -> list[tuple[str, b
             message=msg,
             user_key=target_key,
             api_token=api_token,
-            title=f"VICE FAMILY // {ap.get('title', 'Missione')}",
+            title=push_title,
             priority=priority,
             url=meeting_link if is_online else "",
             url_title="Apri Meeting Online" if (is_online and meeting_link) else "",
@@ -1838,6 +1857,47 @@ def notify_appointment_pushover(ap: dict, family_obj: dict) -> list[tuple[str, b
         ap["push_last_sent"] = family_now(family_obj).strftime("%d/%m/%Y %H:%M")
 
     return results
+
+
+def auto_notify_active_reminders(
+    active_reminders: list,
+    family_obj: dict,
+    db_ref: dict,
+) -> list[tuple[str, str, bool, str]]:
+    """Invia Pushover una sola volta per (appuntamento, promemoria) quando entra nella finestra attiva."""
+    po_cfg = family_obj.get("pushover_config", {})
+    api_token, default_user_key = get_resolved_pushover_credentials(po_cfg)
+    has_any_user_key = bool(default_user_key) or any(
+        str(m.get("pushover_user_key") or "").strip() for m in family_obj.get("members", [])
+    )
+    if not api_token or not has_any_user_key:
+        return []
+
+    auto_logs: list[tuple[str, str, bool, str]] = []
+    db_changed = False
+
+    for ap, _ in active_reminders:
+        rem_label = str(ap.get("reminder") or "").strip()
+        if not rem_label or rem_label == "Nessun promemoria":
+            continue
+
+        sent_map = ap.setdefault("reminder_push_sent", {})
+        if rem_label in sent_map and sent_map[rem_label]:
+            continue
+
+        res = notify_appointment_pushover(ap, family_obj, is_auto_reminder=True)
+        any_ok = any(ok for _, ok, _ in res)
+        if any_ok:
+            sent_map[rem_label] = family_now(family_obj).strftime("%d/%m/%Y %H:%M")
+            db_changed = True
+
+        for m_name, ok, detail in res:
+            auto_logs.append((str(ap.get("title", "")), m_name, ok, detail))
+
+    if db_changed:
+        save_db(db_ref)
+
+    return auto_logs
 
 
 def _parse_hhmm(raw_t: str, fallback: time) -> time:
@@ -2024,10 +2084,18 @@ def render_edit_appointment_panel(ap: dict, family_obj: dict, db_ref: dict, edit
                             elif e_lat_val is not None and e_lon_val is not None:
                                 final_lat, final_lon = e_lat_val, e_lon_val
 
+                    old_date = ap.get("date")
+                    old_start = ap.get("start_time")
+                    new_date_str = str(e_date)
+                    new_start_str = e_start.strftime("%H:%M")
+
+                    if old_date != new_date_str or old_start != new_start_str:
+                        ap["reminder_push_sent"] = {}
+
                     ap["title"] = e_title.strip()
                     ap["category"] = e_category
-                    ap["date"] = str(e_date)
-                    ap["start_time"] = e_start.strftime("%H:%M")
+                    ap["date"] = new_date_str
+                    ap["start_time"] = new_start_str
                     ap["end_time"] = e_end.strftime("%H:%M")
                     ap["is_online"] = e_online
                     ap["location"] = "Meeting Online" if e_online else (e_location.strip() or "Luogo non specificato")
@@ -2116,7 +2184,7 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
             st.rerun()
     with b3:
         if st.button("🔔 Invia Pushover", key=f"{key_prefix}_push_{ap['id']}"):
-            res = notify_appointment_pushover(ap, family_obj)
+            res = notify_appointment_pushover(ap, family_obj, is_auto_reminder=False)
             save_db(db_ref)
             for m_name, ok, detail in res:
                 if ok:
@@ -2145,7 +2213,7 @@ if not st.session_state.authenticated_family:
         """
         <div class="vice-hero" style="max-width: 760px; margin: 24px auto 20px auto; text-align: center;">
             <div style="color:#00f0ff; font-weight:800; letter-spacing:2px; font-size:0.82rem;">
-                VICE CITY FAMILY NETWORK // HUD v6.4
+                VICE CITY FAMILY NETWORK // HUD v6.5
             </div>
             <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
             <p class="vice-hero-sub">
@@ -2354,14 +2422,25 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Banner promemoria attivi
+# Banner promemoria attivi + invio automatico Pushover senza duplicati
 active_reminders = get_active_reminders(appointments, st.session_state.active_user, family_obj)
 if active_reminders:
+    auto_push_logs = auto_notify_active_reminders(active_reminders, family_obj, db)
+    for ev_title, m_name, ok, detail in auto_push_logs:
+        if ok:
+            st.toast(f"🔔 Pushover automatico ({ev_title} → {m_name}): {detail}", icon="🔔")
+
     for ap, start_dt in active_reminders:
         place_info = (
             f"Online ({ap.get('meeting_link')})"
             if ap.get("is_online") and ap.get("meeting_link")
             else ("Meeting Online" if ap.get("is_online") else ap.get("location", ""))
+        )
+        sent_stamp = (ap.get("reminder_push_sent") or {}).get(ap.get("reminder", ""), "")
+        auto_badge = (
+            f' &nbsp;|&nbsp; <span style="color:#00ff9d; font-weight:700;">📲 Push inviata ({html.escape(sent_stamp)})</span>'
+            if sent_stamp
+            else ""
         )
         st.markdown(
             f"""
@@ -2369,6 +2448,7 @@ if active_reminders:
                 🔔 <strong>PROMEMORIA MISSIONE ({html.escape(str(ap['reminder']).upper())}):</strong>
                 <b>{html.escape(str(ap['title']))}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{html.escape(str(ap['start_time']))}</b> ({html.escape(family_tz_label)})
                 presso <b>{html.escape(str(place_info))}</b> (Per: {html.escape(', '.join(ap.get('assigned_to', [])))})
+                {auto_badge}
             </div>
             """,
             unsafe_allow_html=True,
@@ -2918,10 +2998,11 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
                     "notes": notes.strip(),
                     "completed": False,
                     "push_last_sent": "",
+                    "reminder_push_sent": {},
                 }
 
                 if send_push_now:
-                    push_results = notify_appointment_pushover(new_ap, family_obj)
+                    push_results = notify_appointment_pushover(new_ap, family_obj, is_auto_reminder=False)
                     for m_name, ok, detail in push_results:
                         if ok:
                             st.success(f"Pushover {m_name}: {detail}")
@@ -3268,7 +3349,7 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
 
     with tab_po:
         st.markdown(
-            "Configura **Pushover** per inviare notifiche push rapide su iOS, Android e desktop. "
+            "Configura **Pushover** per inviare notifiche push rapide (manuali e automatiche sui promemoria attivi) su iOS, Android e desktop. "
             "Per sicurezza, l'API Token non viene scritto in chiaro su `family_database.json`: imposta `PUSHOVER_API_TOKEN` in `st.secrets` o variabili d'ambiente (oppure inseriscilo qui per la sessione attiva)."
         )
         po_cfg = family_obj.get("pushover_config", {})
