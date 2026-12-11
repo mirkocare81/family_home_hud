@@ -25,13 +25,6 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from streamlit_calendar import calendar
 
-from whatsapp_cloud import (
-    GRAPH_API_VERSION,
-    normalize_phone,
-    send_whatsapp_template,
-    send_whatsapp_text,
-)
-
 # -----------------------------------------------------------------------------
 # CONFIGURAZIONE PAGINA
 # -----------------------------------------------------------------------------
@@ -45,6 +38,7 @@ st.set_page_config(
 JSON_DB_PATH = "family_database.json"
 SQLITE_DB_PATH = "family_database.sqlite"
 GITHUB_SYNC_INTERVAL_SEC = 120  # Ogni 2 minuti
+PUSHOVER_MESSAGES_URL = "https://api.pushover.net/1/messages.json"
 DEFAULT_TIMEZONE = "Europe/Rome"
 DEFAULT_TZ_OFFSET_HOURS = 0
 
@@ -287,16 +281,16 @@ def get_resolved_github_token(gh_cfg: dict | None = None) -> str:
     return ""
 
 
-def get_resolved_wa_credentials(wa_cfg: dict | None = None) -> tuple[str, str]:
-    phone_id = _read_secret("whatsapp", "phone_number_id", ["WA_PHONE_NUMBER_ID"], "")
-    if not phone_id and isinstance(wa_cfg, dict):
-        phone_id = str(wa_cfg.get("phone_number_id") or "").strip()
+def get_resolved_pushover_credentials(po_cfg: dict | None = None) -> tuple[str, str]:
+    api_token = _read_secret("pushover", "api_token", ["PUSHOVER_API_TOKEN"], "")
+    if not api_token and isinstance(po_cfg, dict):
+        api_token = str(po_cfg.get("api_token") or "").strip()
 
-    token = _read_secret("whatsapp", "access_token", ["WA_ACCESS_TOKEN"], "")
-    if not token and isinstance(wa_cfg, dict):
-        token = str(wa_cfg.get("access_token") or "").strip()
+    default_user_key = _read_secret("pushover", "default_user_key", ["PUSHOVER_USER_KEY"], "")
+    if not default_user_key and isinstance(po_cfg, dict):
+        default_user_key = str(po_cfg.get("default_user_key") or "").strip()
 
-    return phone_id, token
+    return api_token, default_user_key
 
 
 def _sanitize_secrets_for_disk(data: dict) -> dict:
@@ -306,10 +300,56 @@ def _sanitize_secrets_for_disk(data: dict) -> dict:
     if isinstance(gh, dict):
         gh["token"] = ""
     for _, fam in clean.get("families", {}).items():
-        wa = fam.get("whatsapp_config")
-        if isinstance(wa, dict):
-            wa["access_token"] = ""
+        po = fam.get("pushover_config")
+        if isinstance(po, dict):
+            po["api_token"] = ""
     return clean
+
+
+# -----------------------------------------------------------------------------
+# PUSHOVER CLIENT
+# -----------------------------------------------------------------------------
+def send_pushover_notification(
+    message: str,
+    user_key: str,
+    api_token: str,
+    title: str = "VICE FAMILY",
+    priority: int = 0,
+    url: str = "",
+    url_title: str = "",
+) -> tuple[bool, str]:
+    token = str(api_token or "").strip()
+    target_user = str(user_key or "").strip()
+    if not token:
+        return False, "Pushover API token mancante (imposta PUSHOVER_API_TOKEN, st.secrets o il pannello)."
+    if not target_user:
+        return False, "Pushover user/group key mancante."
+    if not str(message or "").strip():
+        return False, "Messaggio vuoto."
+
+    payload = {
+        "token": token,
+        "user": target_user,
+        "title": str(title or "VICE FAMILY")[:250],
+        "message": str(message)[:1024],
+        "priority": int(priority),
+    }
+    if url.strip():
+        payload["url"] = url.strip()[:512]
+        if url_title.strip():
+            payload["url_title"] = url_title.strip()[:100]
+
+    try:
+        resp = requests.post(PUSHOVER_MESSAGES_URL, data=payload, timeout=10)
+        body = resp.json() if resp.content else {}
+        if resp.status_code == 200 and int(body.get("status", 0)) == 1:
+            return True, "Notifica Pushover inviata"
+        errors = body.get("errors")
+        if isinstance(errors, list) and errors:
+            return False, f"Pushover: {', '.join(str(e) for e in errors)}"
+        return False, f"Errore Pushover HTTP {resp.status_code}"
+    except requests.RequestException as exc:
+        return False, f"Errore di rete Pushover: {exc}"
 
 
 # -----------------------------------------------------------------------------
@@ -399,7 +439,7 @@ def _build_default_family_entry(
     members_seed: list[dict] | None = None,
     appointments_seed: list[dict] | None = None,
 ) -> dict:
-    default_wa_phone, default_wa_token = get_resolved_wa_credentials({})
+    default_po_token, default_po_user = get_resolved_pushover_credentials({})
     if members_seed is None:
         members_seed = [
             {
@@ -407,7 +447,7 @@ def _build_default_family_entry(
                 "role": "Admin",
                 "color": "#00f0ff",
                 "icon": "M",
-                "phone": "",
+                "pushover_user_key": "",
                 "password_hash": hash_password("mirko2026"),
             },
             {
@@ -415,7 +455,7 @@ def _build_default_family_entry(
                 "role": "Membro",
                 "color": "#ff2a85",
                 "icon": "E",
-                "phone": "",
+                "pushover_user_key": "",
                 "password_hash": hash_password("elena2026"),
             },
             {
@@ -423,7 +463,7 @@ def _build_default_family_entry(
                 "role": "Membro",
                 "color": "#ff9e00",
                 "icon": "L",
-                "phone": "",
+                "pushover_user_key": "",
                 "password_hash": hash_password("leo2026"),
             },
         ]
@@ -445,7 +485,7 @@ def _build_default_family_entry(
                 "assigned_to": ["Mirko", "Elena", "Leo"],
                 "notes": "Portare tessera sanitaria e radiografia precedente.",
                 "completed": False,
-                "wa_last_sent": "",
+                "push_last_sent": "",
             }
         ]
     return {
@@ -453,13 +493,10 @@ def _build_default_family_entry(
         "timezone": timezone_name,
         "timezone_offset_hours": DEFAULT_TZ_OFFSET_HOURS,
         "ui_style": dict(DEFAULT_UI_STYLE),
-        "whatsapp_config": {
-            "phone_number_id": default_wa_phone,
-            "access_token": default_wa_token,
-            "api_version": GRAPH_API_VERSION,
-            "mode": "text",
-            "template_name": "",
-            "language_code": "it",
+        "pushover_config": {
+            "api_token": default_po_token,
+            "default_user_key": default_po_user,
+            "priority": 0,
         },
         "meeting_links": [
             {
@@ -572,16 +609,22 @@ def _normalize_db_structure(data: dict) -> dict:
         fam["timezone_offset_hours"] = get_family_tz_offset_hours(fam)
         fam["ui_style"] = get_family_ui_style(fam)
 
-        wa_saved = fam.get("whatsapp_config") or {}
-        res_phone, res_token = get_resolved_wa_credentials(wa_saved)
-        fam["whatsapp_config"] = {
-            "phone_number_id": res_phone,
-            "access_token": res_token,
-            "api_version": wa_saved.get("api_version") or GRAPH_API_VERSION,
-            "mode": wa_saved.get("mode") or "text",
-            "template_name": wa_saved.get("template_name") or "",
-            "language_code": wa_saved.get("language_code") or "it",
+        po_saved = fam.get("pushover_config") or {}
+        res_tok, res_user = get_resolved_pushover_credentials(po_saved)
+        try:
+            prio_val = int(po_saved.get("priority", 0))
+            if prio_val not in (-2, -1, 0, 1):
+                prio_val = 0
+        except (TypeError, ValueError):
+            prio_val = 0
+
+        fam["pushover_config"] = {
+            "api_token": res_tok,
+            "default_user_key": res_user,
+            "priority": prio_val,
         }
+        fam.pop("whatsapp_config", None)
+
         fam.setdefault("meeting_links", [])
         clean_links = []
         for item in fam.get("meeting_links", []):
@@ -594,7 +637,8 @@ def _normalize_db_structure(data: dict) -> dict:
         fam["meeting_links"] = clean_links
 
         for m in fam.get("members", []):
-            m.setdefault("phone", "")
+            m.setdefault("pushover_user_key", "")
+            m.pop("phone", None)
             raw_mpwd = str(m.get("password_hash") or m.get("password") or "").strip()
             if not raw_mpwd:
                 raw_mpwd = f"{str(m.get('name', 'utente')).lower().replace(' ', '')}2026"
@@ -602,7 +646,8 @@ def _normalize_db_structure(data: dict) -> dict:
             m.pop("password", None)
 
         for ap in fam.get("appointments", []):
-            ap.setdefault("wa_last_sent", "")
+            ap.setdefault("push_last_sent", ap.get("wa_last_sent", ""))
+            ap.pop("wa_last_sent", None)
             ap.setdefault("is_online", False)
             ap.setdefault("meeting_link", "")
     return data
@@ -1398,7 +1443,7 @@ def import_events_from_csv(
                 "assigned_to": valid_assigned,
                 "notes": notes,
                 "completed": completed,
-                "wa_last_sent": "",
+                "push_last_sent": "",
             }
         )
         imported_count += 1
@@ -1716,7 +1761,7 @@ inject_gta_vi_css(active_style_source)
 
 
 # -----------------------------------------------------------------------------
-# HELPER PROMEMORIA, WHATSAPP, MODIFICA & CARD APPUNTAMENTO
+# HELPER PROMEMORIA, PUSHOVER, MODIFICA & CARD APPUNTAMENTO
 # -----------------------------------------------------------------------------
 def get_active_reminders(appointments: list, user_filter: str, family_obj: dict | None = None) -> list:
     now = family_now(family_obj)
@@ -1740,14 +1785,11 @@ def get_active_reminders(appointments: list, user_filter: str, family_obj: dict 
     return triggered
 
 
-def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, bool, str]]:
-    """Invia la notifica WhatsApp Cloud API ai membri assegnati che hanno un numero."""
-    wa_cfg = family_obj.get("whatsapp_config", {})
-    phone_number_id, access_token = get_resolved_wa_credentials(wa_cfg)
-    api_version = wa_cfg.get("api_version", GRAPH_API_VERSION)
-    mode = wa_cfg.get("mode", "text")
-    template_name = wa_cfg.get("template_name", "")
-    lang_code = wa_cfg.get("language_code", "it")
+def notify_appointment_pushover(ap: dict, family_obj: dict) -> list[tuple[str, bool, str]]:
+    """Invia notifica Pushover ai membri assegnati (usando chiave utente o chiave predefinita/gruppo)."""
+    po_cfg = family_obj.get("pushover_config", {})
+    api_token, default_user_key = get_resolved_pushover_credentials(po_cfg)
+    priority = int(po_cfg.get("priority", 0))
     tz_label = format_family_tz_label(family_obj)
 
     try:
@@ -1756,15 +1798,11 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
         date_it = ap.get("date", "")
 
     is_online = bool(ap.get("is_online"))
+    meeting_link = str(ap.get("meeting_link") or "").strip()
     place_line = (
-        f"🌐 Meeting Online ({ap.get('meeting_link') or 'link non specificato'})"
+        f"Meeting Online ({meeting_link or 'link non specificato'})"
         if is_online
-        else f"📍 {ap.get('location')}"
-    )
-    template_place = (
-        f"Online - {ap.get('meeting_link')}"
-        if is_online and ap.get("meeting_link")
-        else ("Meeting Online" if is_online else ap.get("location", ""))
+        else f"{ap.get('location')}"
     )
 
     members_by_name = {m["name"]: m for m in family_obj.get("members", [])}
@@ -1772,51 +1810,32 @@ def notify_appointment_whatsapp(ap: dict, family_obj: dict) -> list[tuple[str, b
 
     for member_name in ap.get("assigned_to", []):
         m_info = members_by_name.get(member_name, {})
-        raw_phone = m_info.get("phone", "")
-        if not normalize_phone(raw_phone):
-            results.append((member_name, False, "Numero telefono non impostato"))
+        target_key = str(m_info.get("pushover_user_key") or "").strip() or default_user_key
+        if not target_key:
+            results.append((member_name, False, "User Key Pushover non impostata"))
             continue
 
-        if mode == "template":
-            params = [
-                member_name,
-                ap.get("title", ""),
-                f"{date_it} {ap.get('start_time', '')}-{ap.get('end_time', '')} ({tz_label})",
-                template_place,
-                ap.get("reminder", ""),
-            ]
-            ok, info = send_whatsapp_template(
-                phone_number_id=phone_number_id,
-                access_token=access_token,
-                to_phone=raw_phone,
-                template_name=template_name,
-                language_code=lang_code,
-                body_parameters=params,
-                api_version=api_version,
-            )
-        else:
-            msg = (
-                f"🌴 *VICE FAMILY MISSIONE*\n"
-                f"Ciao {member_name}, appuntamento assegnato:\n"
-                f"• *Evento:* {ap.get('title')}\n"
-                f"• *Data:* {date_it}\n"
-                f"• *Orario:* {ap.get('start_time')} - {ap.get('end_time')} ({tz_label})\n"
-                f"• *Luogo/Call:* {place_line}\n"
-                f"• *Promemoria:* {ap.get('reminder')}\n"
-                f"• *Note:* {ap.get('notes') or 'Nessuna'}"
-            )
-            ok, info = send_whatsapp_text(
-                phone_number_id=phone_number_id,
-                access_token=access_token,
-                to_phone=raw_phone,
-                body_text=msg,
-                api_version=api_version,
-            )
-
+        msg = (
+            f"Ciao {member_name}, missione assegnata:\n"
+            f"• Evento: {ap.get('title')} [{ap.get('category', 'Famiglia')}]\n"
+            f"• Quando: {date_it} {ap.get('start_time')} - {ap.get('end_time')} ({tz_label})\n"
+            f"• Dove/Call: {place_line}\n"
+            f"• Promemoria: {ap.get('reminder')}\n"
+            f"• Note: {ap.get('notes') or 'Nessuna'}"
+        )
+        ok, info = send_pushover_notification(
+            message=msg,
+            user_key=target_key,
+            api_token=api_token,
+            title=f"VICE FAMILY // {ap.get('title', 'Missione')}",
+            priority=priority,
+            url=meeting_link if is_online else "",
+            url_title="Apri Meeting Online" if (is_online and meeting_link) else "",
+        )
         results.append((member_name, ok, info))
 
     if any(r[1] for r in results):
-        ap["wa_last_sent"] = family_now(family_obj).strftime("%d/%m/%Y %H:%M")
+        ap["push_last_sent"] = family_now(family_obj).strftime("%d/%m/%Y %H:%M")
 
     return results
 
@@ -2040,9 +2059,9 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
     except Exception:
         date_it = ap.get("date", "")
     status_label = "COMPLETATA" if ap.get("completed") else ap.get("category", "MISSIONE").upper()
-    wa_tag = (
-        f'<span class="hud-pill" style="border-color:#00ff9d; color:#00ff9d;">📲 WA: {ap["wa_last_sent"]}</span>'
-        if ap.get("wa_last_sent")
+    push_tag = (
+        f'<span class="hud-pill" style="border-color:#00ff9d; color:#00ff9d;">🔔 Pushover: {ap["push_last_sent"]}</span>'
+        if ap.get("push_last_sent")
         else ""
     )
     tz_label = format_family_tz_label(family_obj)
@@ -2073,7 +2092,7 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
         f'<div>'
         f'<span class="hud-pill">🔔 {html.escape(str(ap["reminder"]))}</span>'
         f'<span class="hud-pill" style="border-color:{st_cfg["primary_color"]}; color:{st_cfg["primary_color"]};">👥 {html.escape(assigned_str)}</span>'
-        f'{wa_tag}'
+        f'{push_tag}'
         f'</div>'
         f'<div style="margin-top:8px; color:#c8bee6; font-size:0.88rem;">📝 <em>{html.escape(str(notes_text))}</em></div>'
         f'</div>'
@@ -2096,8 +2115,8 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
                 st.session_state.editing_appointment_key = active_edit_key
             st.rerun()
     with b3:
-        if st.button("📲 Notifica WhatsApp", key=f"{key_prefix}_wa_{ap['id']}"):
-            res = notify_appointment_whatsapp(ap, family_obj)
+        if st.button("🔔 Invia Pushover", key=f"{key_prefix}_push_{ap['id']}"):
+            res = notify_appointment_pushover(ap, family_obj)
             save_db(db_ref)
             for m_name, ok, detail in res:
                 if ok:
@@ -2126,11 +2145,11 @@ if not st.session_state.authenticated_family:
         """
         <div class="vice-hero" style="max-width: 760px; margin: 24px auto 20px auto; text-align: center;">
             <div style="color:#00f0ff; font-weight:800; letter-spacing:2px; font-size:0.82rem;">
-                VICE CITY FAMILY NETWORK // HUD v6.3
+                VICE CITY FAMILY NETWORK // HUD v6.4
             </div>
             <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
             <p class="vice-hero-sub">
-                Seleziona la tua famiglia, inserisci il codice di accesso e gestisci appuntamenti, promemoria, calendario, mappa e WhatsApp Cloud API.
+                Seleziona la tua famiglia, inserisci il codice di accesso e gestisci appuntamenti, promemoria, calendario, mappa e notifiche Pushover.
             </p>
         </div>
         """,
@@ -2189,7 +2208,7 @@ if not st.session_state.authenticated_family:
             )
             first_member = st.text_input("Primo membro (Admin)", placeholder="Es. Luca")
             first_member_pwd = st.text_input("Password primo membro", type="password", placeholder="Es. luca2026", key="new_first_mpwd")
-            first_phone = st.text_input("Telefono WhatsApp (es. 393331234567)", placeholder="393331234567")
+            first_push_key = st.text_input("Pushover User Key primo membro (opzionale)", placeholder="u...")
             if st.button("Crea Famiglia", use_container_width=True):
                 if not new_fam_name.strip() or not new_fam_pwd.strip() or not first_member.strip():
                     st.warning("Compila nome famiglia, password e primo membro.")
@@ -2207,7 +2226,7 @@ if not st.session_state.authenticated_family:
                                 "role": "Admin",
                                 "color": "#00f0ff",
                                 "icon": m_clean[0].upper(),
-                                "phone": normalize_phone(first_phone),
+                                "pushover_user_key": first_push_key.strip(),
                                 "password_hash": hash_password(m_pwd_raw),
                             }
                         ],
@@ -2853,10 +2872,10 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
             key="new_ev_notes",
         )
 
-        send_wa_now = st.checkbox(
-            "📲 Invia subito notifica WhatsApp Cloud API ai membri assegnati",
+        send_push_now = st.checkbox(
+            "🔔 Invia subito notifica Pushover ai membri assegnati",
             value=False,
-            key="new_ev_wa",
+            key="new_ev_push",
         )
 
         if st.button("🚀 SALVA MISSIONE", use_container_width=True, key="btn_save_mission"):
@@ -2898,16 +2917,16 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
                     "assigned_to": assigned_to,
                     "notes": notes.strip(),
                     "completed": False,
-                    "wa_last_sent": "",
+                    "push_last_sent": "",
                 }
 
-                if send_wa_now:
-                    wa_results = notify_appointment_whatsapp(new_ap, family_obj)
-                    for m_name, ok, detail in wa_results:
+                if send_push_now:
+                    push_results = notify_appointment_pushover(new_ap, family_obj)
+                    for m_name, ok, detail in push_results:
                         if ok:
-                            st.success(f"WhatsApp {m_name}: {detail}")
+                            st.success(f"Pushover {m_name}: {detail}")
                         else:
-                            st.warning(f"WhatsApp {m_name}: {detail}")
+                            st.warning(f"Pushover {m_name}: {detail}")
 
                 family_obj["appointments"].append(new_ap)
                 save_db(db)
@@ -2962,19 +2981,19 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
 
 
 # =============================================================================
-# PAGINA 3: PANNELLO ADMIN (FUSO ORARIO, PASSWORD, MEMBRI, APP, LINK, WA & GH)
+# PAGINA 3: PANNELLO ADMIN (FUSO ORARIO, PASSWORD, MEMBRI, APP, LINK, PO & GH)
 # =============================================================================
 elif nav_page == "⚙️ Impostazioni Famiglia & Password":
     st.subheader(f"⚙️ Pannello Admin — {current_family_name}")
 
-    tab_tz, tab_pwd, tab_members, tab_app, tab_links, tab_wa, tab_gh, tab_fams = st.tabs(
+    tab_tz, tab_pwd, tab_members, tab_app, tab_links, tab_po, tab_gh, tab_fams = st.tabs(
         [
             "🕒 Fuso Orario",
             "🔐 Password Famiglia & Utenti",
-            "👥 Membri & Telefoni",
+            "👥 Membri & Pushover",
             "🎨 APP (Grafica & Glow)",
             "🔗 Link Meeting Online",
-            "📲 WhatsApp Cloud API",
+            "🔔 Pushover",
             "☁️ Sincronizza GitHub",
             "🏠 Famiglie",
         ]
@@ -3063,24 +3082,24 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                         st.success(f"Password aggiornata per {target_m_pwd_name}!")
 
     with tab_members:
-        st.markdown("Gestisci gli utenti registrati e i relativi numeri WhatsApp (formato internazionale senza `+`, es. `393331234567`).")
+        st.markdown("Gestisci gli utenti registrati e le relative **Pushover User Key** individuali (opzionali se usi una chiave predefinita/di gruppo).")
         if members:
-            df_members = pd.DataFrame(members)[["name", "role", "phone", "color"]]
-            df_members.columns = ["Nome", "Ruolo", "Telefono WhatsApp", "Colore HUD"]
+            df_members = pd.DataFrame(members)[["name", "role", "pushover_user_key", "color"]]
+            df_members.columns = ["Nome", "Ruolo", "Pushover User Key", "Colore HUD"]
             st.dataframe(df_members, use_container_width=True, hide_index=True)
 
-            edit_m_name = st.selectbox("Aggiorna numero di telefono per", options=member_names, key="edit_phone_sel")
+            edit_m_name = st.selectbox("Aggiorna Pushover User Key per", options=member_names, key="edit_po_key_sel")
             current_m = next((m for m in members if m["name"] == edit_m_name), {})
-            updated_phone = st.text_input(
-                "Telefono WhatsApp",
-                value=current_m.get("phone", ""),
-                placeholder="393331234567",
-                key="edit_phone_val",
+            updated_po_key = st.text_input(
+                "Pushover User Key membro",
+                value=current_m.get("pushover_user_key", ""),
+                placeholder="u...",
+                key="edit_po_key_val",
             )
-            if st.button("💾 Salva Telefono Membro"):
-                current_m["phone"] = normalize_phone(updated_phone)
+            if st.button("💾 Salva Pushover Key Membro"):
+                current_m["pushover_user_key"] = updated_po_key.strip()
                 save_db(db)
-                st.success(f"Telefono aggiornato per {edit_m_name}.")
+                st.success(f"Pushover User Key aggiornata per {edit_m_name}.")
                 st.rerun()
 
         st.markdown("---")
@@ -3090,7 +3109,7 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
         with c_m2:
             add_role = st.selectbox("Ruolo", ["Membro", "Admin"])
         with c_m3:
-            add_phone = st.text_input("Telefono WA", placeholder="393331234567")
+            add_po_key = st.text_input("Pushover User Key", placeholder="u...")
         with c_m4:
             add_color = st.color_picker("Colore", "#00f0ff")
 
@@ -3114,7 +3133,7 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                         "role": add_role,
                         "color": add_color,
                         "icon": clean_n[0].upper(),
-                        "phone": normalize_phone(add_phone),
+                        "pushover_user_key": add_po_key.strip(),
                         "password_hash": hash_password(raw_mp),
                     }
                 )
@@ -3247,63 +3266,63 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                 if added_n > 0:
                     st.rerun()
 
-    with tab_wa:
+    with tab_po:
         st.markdown(
-            "Configura **Meta WhatsApp Cloud API**. Per sicurezza, il token non viene salvato in chiaro in `family_database.json`: "
-            "imposta `WA_ACCESS_TOKEN` e `WA_PHONE_NUMBER_ID` in variabili d'ambiente o `st.secrets` (oppure inseriscili qui per la sessione attiva)."
+            "Configura **Pushover** per inviare notifiche push rapide su iOS, Android e desktop. "
+            "Per sicurezza, l'API Token non viene scritto in chiaro su `family_database.json`: imposta `PUSHOVER_API_TOKEN` in `st.secrets` o variabili d'ambiente (oppure inseriscilo qui per la sessione attiva)."
         )
-        wa_cfg = family_obj.get("whatsapp_config", {})
-        env_phone, env_token = get_resolved_wa_credentials(wa_cfg)
+        po_cfg = family_obj.get("pushover_config", {})
+        res_po_token, res_po_user = get_resolved_pushover_credentials(po_cfg)
 
-        wa_phone_id = st.text_input(
-            "Phone Number ID",
-            value=env_phone,
-            placeholder="Es. 123456789012345",
-        )
-        wa_token = st.text_input(
-            "Access Token (letto da ambiente/secrets o sessione; non salvato nel JSON)",
-            value=env_token,
+        po_api_token = st.text_input(
+            "Pushover Application API Token",
+            value=res_po_token,
             type="password",
-            placeholder="EAAG...",
+            placeholder="Token applicazione Pushover",
         )
-        c_wa1, c_wa2 = st.columns(2)
-        with c_wa1:
-            wa_mode = st.selectbox(
-                "Modalità messaggio",
-                options=["text", "template"],
-                index=0 if wa_cfg.get("mode", "text") == "text" else 1,
-                help="'text' invia testo libero (richiede finestra 24h aperta); 'template' usa un modello approvato da Meta.",
-            )
-        with c_wa2:
-            wa_version = st.text_input(
-                "Graph API Version",
-                value=wa_cfg.get("api_version", GRAPH_API_VERSION),
-            )
+        po_default_user = st.text_input(
+            "Pushover Default User / Group Key (usata se il membro non ha una chiave propria)",
+            value=res_po_user,
+            placeholder="Chiave utente o gruppo Pushover",
+        )
+        prio_choices = [-2, -1, 0, 1]
+        prio_labels = {
+            -2: "-2 (Nessun suono/notifica)",
+            -1: "-1 (Silenziosa)",
+            0: "0 (Normale)",
+            1: "1 (Alta priorità)",
+        }
+        curr_prio = int(po_cfg.get("priority", 0))
+        po_priority = st.selectbox(
+            "Priorità notifiche",
+            options=prio_choices,
+            index=prio_choices.index(curr_prio) if curr_prio in prio_choices else 2,
+            format_func=lambda x: prio_labels.get(x, str(x)),
+        )
 
-        c_tpl1, c_tpl2 = st.columns(2)
-        with c_tpl1:
-            wa_tpl_name = st.text_input(
-                "Nome Template (se modalità = template)",
-                value=wa_cfg.get("template_name", ""),
-                placeholder="Es. promemoria_missione",
-            )
-        with c_tpl2:
-            wa_lang = st.text_input(
-                "Codice lingua Template",
-                value=wa_cfg.get("language_code", "it"),
-            )
-
-        if st.button("💾 Salva Configurazione WhatsApp Cloud API"):
-            family_obj["whatsapp_config"] = {
-                "phone_number_id": wa_phone_id.strip(),
-                "access_token": wa_token.strip(),
-                "api_version": wa_version.strip() or GRAPH_API_VERSION,
-                "mode": wa_mode,
-                "template_name": wa_tpl_name.strip(),
-                "language_code": wa_lang.strip() or "it",
-            }
-            save_db(db)
-            st.success("Configurazione salvata (il token resta in memoria/ambiente e non viene scritto nel JSON).")
+        p_b1, p_b2 = st.columns(2)
+        with p_b1:
+            if st.button("💾 Salva Configurazione Pushover", use_container_width=True):
+                family_obj["pushover_config"] = {
+                    "api_token": po_api_token.strip(),
+                    "default_user_key": po_default_user.strip(),
+                    "priority": int(po_priority),
+                }
+                save_db(db)
+                st.success("Configurazione Pushover salvata (il token non viene salvato nel JSON).")
+        with p_b2:
+            if st.button("🧪 Invia Notifica di Prova", use_container_width=True):
+                test_ok, test_info = send_pushover_notification(
+                    message=f"Notifica di test per {current_family_name} ({family_now(family_obj).strftime('%d/%m/%Y %H:%M')})",
+                    user_key=po_default_user.strip(),
+                    api_token=po_api_token.strip(),
+                    title="VICE FAMILY // TEST PUSHOVER",
+                    priority=int(po_priority),
+                )
+                if test_ok:
+                    st.success(test_info)
+                else:
+                    st.error(test_info)
 
     with tab_gh:
         st.markdown(
