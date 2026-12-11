@@ -231,27 +231,6 @@
           "completed": false,
           "push_last_sent": "11/12/2026 09:07",
           "reminder_push_sent": {}
-        },
-        {
-          "id": "MIS-050664",
-          "title": "Prova",
-          "category": "Famiglia",
-          "date": "2026-12-11",
-          "start_time": "10:03",
-          "end_time": "10:30",
-          "location": "Norma italia spa - Via dell'Artigianato 16-18 - 25085 Gavardo",
-          "lat": null,
-          "lon": null,
-          "is_online": false,
-          "meeting_link": "",
-          "reminder": "30 minuti prima",
-          "assigned_to": [
-            "Mirko"
-          ],
-          "notes": "",
-          "completed": false,
-          "push_last_sent": "",
-          "reminder_push_sent": {}
         }
       ],
       "timezone": "Europe/Rome",
