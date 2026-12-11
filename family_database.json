@@ -206,7 +206,7 @@
           ],
           "notes": "",
           "completed": false,
-          "push_last_sent": "11/12/2026 09:02"
+          "push_last_sent": "11/12/2026 09:04"
         },
         {
           "id": "MIS-A8E2EC",
@@ -223,27 +223,6 @@
           "reminder": "30 minuti prima",
           "assigned_to": [
             "Mirko"
-          ],
-          "notes": "",
-          "completed": false,
-          "push_last_sent": ""
-        },
-        {
-          "id": "MIS-74F4D1",
-          "title": "Pavoni",
-          "category": "Scuola / Sport",
-          "date": "2026-12-14",
-          "start_time": "17:00",
-          "end_time": "17:10",
-          "location": "Meeting Online",
-          "lat": null,
-          "lon": null,
-          "is_online": true,
-          "meeting_link": "https://meet.google.com/opi-rvbw-jyp",
-          "reminder": "1 ora prima",
-          "assigned_to": [
-            "Mirko",
-            "Elisa"
           ],
           "notes": "",
           "completed": false,
