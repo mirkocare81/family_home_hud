@@ -8,27 +8,19 @@
           "role": "Admin",
           "color": "#00f0ff",
           "icon": "M",
-          "phone": "",
-          "password_hash": "sha256$4d4e1dd3443d4153$b4302faa750d6a6bc1850e6f037f621694baa5a6793b769dd002ceac937c1002"
+          "password_hash": "sha256$4d4e1dd3443d4153$b4302faa750d6a6bc1850e6f037f621694baa5a6793b769dd002ceac937c1002",
+          "pushover_user_key": ""
         },
         {
           "name": "Giulia",
           "role": "Membro",
           "color": "#ff2a85",
           "icon": "G",
-          "phone": "",
-          "password_hash": "sha256$821cc1373bf90b67$0516536bfa38bc6e15f082cda76379027c547ec00d573b5aa7a2f535be22312c"
+          "password_hash": "sha256$821cc1373bf90b67$0516536bfa38bc6e15f082cda76379027c547ec00d573b5aa7a2f535be22312c",
+          "pushover_user_key": ""
         }
       ],
       "appointments": [],
-      "whatsapp_config": {
-        "phone_number_id": "123456789012345",
-        "access_token": "",
-        "api_version": "v27.0",
-        "mode": "text",
-        "template_name": "",
-        "language_code": "it"
-      },
       "meeting_links": [],
       "timezone": "Europe/Rome",
       "timezone_offset_hours": 0,
@@ -38,18 +30,15 @@
         "accent_color": "#ff9e00",
         "glow_intensity": 1.0,
         "card_radius": 12
+      },
+      "pushover_config": {
+        "api_token": "",
+        "default_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw",
+        "priority": 0
       }
     },
     "Famiglia Carè/Bonomini": {
       "password": "sha256$d69a9d5b57013b28$3c689165d7e6a428f5031654e3fc5bd92ee1f1310b4d0ad5b82f38b5d0c5858d",
-      "whatsapp_config": {
-        "phone_number_id": "123456789012345",
-        "access_token": "",
-        "api_version": "v27.0",
-        "mode": "template",
-        "template_name": "Promemoria Evento Famiglia",
-        "language_code": "it"
-      },
       "meeting_links": [
         {
           "label": "BARESI",
@@ -130,32 +119,32 @@
           "role": "Admin",
           "color": "#00f0ff",
           "icon": "M",
-          "phone": "393348856125",
-          "password_hash": "sha256$badaccaf6b44c2a9$30860a6e90014b36a31e490054700e6315fc19c5b8146a8d2773cdbe3b0273fa"
+          "password_hash": "sha256$badaccaf6b44c2a9$30860a6e90014b36a31e490054700e6315fc19c5b8146a8d2773cdbe3b0273fa",
+          "pushover_user_key": ""
         },
         {
           "name": "Elisa",
           "role": "Membro",
           "color": "#e873ff",
           "icon": "E",
-          "phone": "393357418106",
-          "password_hash": "sha256$1f259cd3bef7e18c$565de6ab8555e76a43a8bb8a1ff56d5b1166020f4373aca2617091e2397d812f"
+          "password_hash": "sha256$1f259cd3bef7e18c$565de6ab8555e76a43a8bb8a1ff56d5b1166020f4373aca2617091e2397d812f",
+          "pushover_user_key": ""
         },
         {
           "name": "Lorenzo",
           "role": "Membro",
           "color": "#2c75ff",
           "icon": "L",
-          "phone": "",
-          "password_hash": "sha256$43eb5a881ea05766$528d418c2d5ff21534e801ce6304b65cb6587303ab703d6d2084860659bb4b6f"
+          "password_hash": "sha256$43eb5a881ea05766$528d418c2d5ff21534e801ce6304b65cb6587303ab703d6d2084860659bb4b6f",
+          "pushover_user_key": ""
         },
         {
           "name": "Giulia",
           "role": "Membro",
           "color": "#fb85ff",
           "icon": "G",
-          "phone": "",
-          "password_hash": "sha256$f797fd5147661dd2$45a17f389164003847a9993eb11e99b045eddaa0b627dda0d8aecf3718421f9f"
+          "password_hash": "sha256$f797fd5147661dd2$45a17f389164003847a9993eb11e99b045eddaa0b627dda0d8aecf3718421f9f",
+          "pushover_user_key": ""
         }
       ],
       "appointments": [
@@ -177,7 +166,7 @@
           ],
           "notes": "",
           "completed": true,
-          "wa_last_sent": ""
+          "push_last_sent": ""
         },
         {
           "id": "MIS-F0A116",
@@ -197,7 +186,7 @@
           ],
           "notes": "Porta regalo Zia Erika",
           "completed": true,
-          "wa_last_sent": ""
+          "push_last_sent": ""
         },
         {
           "id": "MIS-107E68",
@@ -217,7 +206,7 @@
           ],
           "notes": "",
           "completed": false,
-          "wa_last_sent": ""
+          "push_last_sent": "11/12/2026 09:02"
         },
         {
           "id": "MIS-A8E2EC",
@@ -237,7 +226,7 @@
           ],
           "notes": "",
           "completed": false,
-          "wa_last_sent": ""
+          "push_last_sent": ""
         },
         {
           "id": "MIS-74F4D1",
@@ -258,7 +247,7 @@
           ],
           "notes": "",
           "completed": false,
-          "wa_last_sent": ""
+          "push_last_sent": ""
         }
       ],
       "timezone": "Europe/Rome",
@@ -269,6 +258,11 @@
         "accent_color": "#ff9e00",
         "glow_intensity": 1.0,
         "card_radius": 12
+      },
+      "pushover_config": {
+        "api_token": "",
+        "default_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw",
+        "priority": 0
       }
     }
   },
