@@ -207,7 +207,7 @@
             "Mirko"
           ],
           "notes": "",
-          "completed": false,
+          "completed": true,
           "push_last_sent": "11/12/2026 09:04",
           "reminder_push_sent": {}
         },
@@ -228,7 +228,7 @@
             "Mirko"
           ],
           "notes": "",
-          "completed": false,
+          "completed": true,
           "push_last_sent": "11/12/2026 09:07",
           "reminder_push_sent": {}
         }
