@@ -231,6 +231,28 @@
           "completed": true,
           "push_last_sent": "11/12/2026 09:07",
           "reminder_push_sent": {}
+        },
+        {
+          "id": "MIS-62A6B5",
+          "title": "Colloquio McKenna",
+          "category": "Scuola / Sport",
+          "date": "2026-12-14",
+          "start_time": "12:20",
+          "end_time": "12:30",
+          "location": "Meeting Online",
+          "lat": null,
+          "lon": null,
+          "is_online": true,
+          "meeting_link": "https://meet.google.com/xiv-gjhv-aqi",
+          "reminder": "10 minuti prima",
+          "assigned_to": [
+            "Mirko",
+            "Elisa"
+          ],
+          "notes": "",
+          "completed": false,
+          "push_last_sent": "",
+          "reminder_push_sent": {}
         }
       ],
       "timezone": "Europe/Rome",
