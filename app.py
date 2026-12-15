@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time as pytime
 import uuid
-from datetime import datetime, date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import folium
@@ -186,6 +186,7 @@ CSV_TEMPLATE_COLUMNS = [
 ]
 
 DB_IO_LOCK = threading.Lock()
+
 
 # -----------------------------------------------------------------------------
 # SICUREZZA PASSWORD (HASH SHA-256 CON SALT)
@@ -719,8 +720,28 @@ def load_db() -> dict:
                 json.dump(disk_payload, f, indent=2, ensure_ascii=False)
             sync_sqlite(data)
             return data
-        with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
+
+        try:
+            with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
+                raw_text = f.read()
+            if not raw_text.strip():
+                raise ValueError("File family_database.json vuoto")
+            data = json.loads(raw_text)
+            if not isinstance(data, dict):
+                raise ValueError("Struttura JSON non valida")
+        except Exception:
+            corrupt_backup = f"{JSON_DB_PATH}.corrupt.{int(pytime.time())}.bak"
+            try:
+                os.replace(JSON_DB_PATH, corrupt_backup)
+            except OSError:
+                pass
+            data = default_db()
+            disk_payload = _sanitize_secrets_for_disk(data)
+            with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
+                json.dump(disk_payload, f, indent=2, ensure_ascii=False)
+            sync_sqlite(data)
+            return data
+
     return _normalize_db_structure(data)
 
 
@@ -816,13 +837,32 @@ def geocode_address(address: str):
 # -----------------------------------------------------------------------------
 # MAPPA NEURALE RIEPILOGO MEETING ONLINE (STILE GTA VI / VICE CITY)
 # -----------------------------------------------------------------------------
+def render_meeting_link_html(meeting_link: str, is_completed: bool, secondary_color: str) -> str:
+    clean_link = str(meeting_link or "").strip()
+    if not clean_link:
+        return ""
+    safe_link = html.escape(clean_link)
+    if is_completed:
+        return (
+            f' &nbsp;|&nbsp; <span style="color:#9ca3af; font-weight:600; '
+            f'text-decoration:none; cursor:not-allowed;">'
+            f'🔗 Link disattivato ({safe_link})</span>'
+        )
+    return (
+        f' &nbsp;|&nbsp; 🔗 <a href="{safe_link}" target="_blank" rel="noopener noreferrer" '
+        f'style="color:{html.escape(secondary_color)}; font-weight:700;">Apri chiamata</a>'
+    )
+
+
 def render_neural_map_box(
     online_items: list[dict],
     members_list: list[dict],
     ui_style: dict | None = None,
     height: int = 450,
 ) -> None:
-    """Mostra un grafo neurale SVG/HTML in stile GTA VI con i meeting online e i membri assegnati."""
+    """Mostra il grafo neurale dei soli meeting online non completati e i membri assegnati."""
+    active_online = [ap for ap in online_items if not bool(ap.get("completed"))]
+
     st_cfg = get_family_ui_style(
         ui_style if isinstance(ui_style, dict) and "primary_color" in ui_style else {"ui_style": ui_style or {}}
     )
@@ -843,9 +883,9 @@ def render_neural_map_box(
     svg_h = 330
     hub_x, hub_y = 95, svg_h / 2.0
 
-    count = len(online_items)
+    count = len(active_online)
     meeting_nodes = []
-    for idx, ap in enumerate(online_items):
+    for idx, ap in enumerate(active_online):
         if count == 1:
             ny = svg_h / 2.0
         else:
@@ -853,7 +893,7 @@ def render_neural_map_box(
             usable_h = svg_h - 2 * margin_y
             ny = margin_y + (usable_h * idx / (count - 1))
         nx = 295.0
-        cat_color = "#6b7280" if ap.get("completed") else CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": c_prim})["color"]
+        cat_color = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": c_prim})["color"]
         meeting_nodes.append({
             "ap": ap,
             "x": nx,
@@ -912,15 +952,14 @@ def render_neural_map_box(
                     f'<path d="{p2_d}" fill="none" stroke="{pcol}" stroke-width="1.8" stroke-dasharray="5,3" stroke-opacity="0.82" />'
                 )
 
-    nodes_svg = []
-    nodes_svg.append(
+    nodes_svg = [
         f'<g>'
         f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="36" fill="none" stroke="{c_prim}" stroke-width="1.4" stroke-dasharray="4,3" stroke-opacity="0.7" />'
         f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="31" fill="#18082e" stroke="{c_sec}" stroke-width="3" />'
         f'<text x="{hub_x:.1f}" y="{hub_y - 3:.1f}" text-anchor="middle" fill="{c_prim}" font-size="9.5" font-weight="bold">VICE HUB</text>'
         f'<text x="{hub_x:.1f}" y="{hub_y + 10:.1f}" text-anchor="middle" fill="{c_sec}" font-size="11" font-weight="bold">CALL ({count})</text>'
         f'</g>'
-    )
+    ]
 
     for mn in meeting_nodes:
         ap = mn["ap"]
@@ -945,14 +984,14 @@ def render_neural_map_box(
         )
 
     summary_cards_html = []
-    if not online_items:
+    if not active_online:
         summary_cards_html.append(
             '<div style="color:#d6ccf5; font-size:0.84rem; padding:10px; text-align:center;">'
-            'Nessun meeting online con i filtri attivi. Attiva <b>🌐 Meeting online</b> o allarga i filtri Categoria/Utenti.'
+            'Nessun meeting online attivo con i filtri attivi.'
             '</div>'
         )
     else:
-        for ap in online_items:
+        for ap in active_online:
             try:
                 d_it = datetime.strptime(ap.get("date", ""), "%Y-%m-%d").strftime("%d/%m/%Y")
             except Exception:
@@ -2174,49 +2213,89 @@ def render_edit_appointment_panel(ap: dict, family_obj: dict, db_ref: dict, edit
 
 def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix: str = ""):
     st_cfg = get_family_ui_style(family_obj)
+    is_completed = bool(ap.get("completed"))
     cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": st_cfg["primary_color"], "badge": "M"})
-    accent = "#6b7280" if ap.get("completed") else cat_info["color"]
+
+    if is_completed:
+        accent = "#6b7280"
+        card_bg = "rgba(107, 114, 128, 0.09)"
+        card_border = "#6b7280"
+        text_color = "#9ca3af"
+        muted_color = "#9ca3af"
+        badge_char = "✓"
+        status_label = "COMPLETATA"
+        opacity_val = "0.72"
+    else:
+        accent = cat_info["color"]
+        card_bg = "rgba(19, 12, 38, 0.96)"
+        card_border = accent
+        text_color = "#e5defa"
+        muted_color = "#c8bee6"
+        badge_char = cat_info["badge"]
+        status_label = str(ap.get("category", "MISSIONE")).upper()
+        opacity_val = "1.0"
+
     try:
         date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
     except Exception:
         date_it = ap.get("date", "")
-    status_label = "COMPLETATA" if ap.get("completed") else ap.get("category", "MISSIONE").upper()
+
     push_tag = (
-        f'<span class="hud-pill" style="border-color:#00ff9d; color:#00ff9d;">🔔 Pushover: {ap["push_last_sent"]}</span>'
-        if ap.get("push_last_sent")
-        else ""
+        f'<span class="hud-pill" style="border-color:#9ca3af; color:#9ca3af; background:rgba(156,163,175,0.12);">🔔 Pushover: {html.escape(str(ap["push_last_sent"]))}</span>'
+        if (ap.get("push_last_sent") and is_completed)
+        else (
+            f'<span class="hud-pill" style="border-color:#00ff9d; color:#00ff9d;">🔔 Pushover: {html.escape(str(ap["push_last_sent"]))}</span>'
+            if ap.get("push_last_sent")
+            else ""
+        )
     )
     tz_label = format_family_tz_label(family_obj)
     is_online = bool(ap.get("is_online"))
     meeting_link = str(ap.get("meeting_link") or "").strip()
+
     if is_online:
-        loc_html = "🌐 <strong>Meeting Online</strong>"
-        if meeting_link:
-            loc_html += f' &nbsp;|&nbsp; 🔗 <a href="{html.escape(meeting_link)}" target="_blank" style="color:{st_cfg["secondary_color"]}; font-weight:700;">Apri chiamata</a>'
+        link_html = render_meeting_link_html(
+            meeting_link=meeting_link,
+            is_completed=is_completed,
+            secondary_color=st_cfg["secondary_color"],
+        )
+        loc_html = f'<span style="color:{text_color};">🌐 <strong>Meeting Online</strong>{link_html}</span>'
     else:
-        loc_html = f'📍 <strong>{html.escape(str(ap["location"]))}</strong>'
+        loc_html = f'<span style="color:{text_color};">📍 <strong>{html.escape(str(ap["location"]))}</strong></span>'
 
     assigned_str = ", ".join(ap.get("assigned_to", []))
     notes_text = ap.get("notes") or "Nessuna nota."
-    opacity_val = "0.68" if ap.get("completed") else "1.0"
+
+    rem_pill_style = (
+        'style="border-color:#9ca3af; color:#9ca3af; background:rgba(156,163,175,0.12);"'
+        if is_completed
+        else ""
+    )
+    usr_pill_style = (
+        'style="border-color:#9ca3af; color:#9ca3af; background:rgba(156,163,175,0.12);"'
+        if is_completed
+        else f'style="border-color:{st_cfg["primary_color"]}; color:{st_cfg["primary_color"]};"'
+    )
 
     card_html = (
-        f'<div class="mission-card" style="border-left-color: {accent}; opacity: {opacity_val};">'
+        f'<div class="mission-card" style="background:{card_bg}; border-left-color:{accent}; '
+        f'border-top-color:{card_border}44; border-right-color:{card_border}44; border-bottom-color:{card_border}44; '
+        f'opacity:{opacity_val};">'
         f'<div class="mission-header">'
-        f'<div class="mission-title">[{cat_info["badge"]}] {html.escape(str(ap["title"]))}</div>'
+        f'<div class="mission-title" style="color:{text_color};">[{badge_char}] {html.escape(str(ap["title"]))}</div>'
         f'<span class="mission-badge" style="background:{accent}22; color:{accent}; border:1px solid {accent};">{html.escape(status_label)}</span>'
         f'</div>'
-        f'<div style="color:#e5defa; font-size:0.92rem; margin-bottom:6px;">'
+        f'<div style="color:{text_color}; font-size:0.92rem; margin-bottom:6px;">'
         f'📅 <strong>{date_it}</strong> &nbsp;|&nbsp; '
         f'⏰ <strong>{html.escape(str(ap["start_time"]))} - {html.escape(str(ap["end_time"]))}</strong> ({html.escape(tz_label)}) &nbsp;|&nbsp; '
         f'{loc_html}'
         f'</div>'
         f'<div>'
-        f'<span class="hud-pill">🔔 {html.escape(str(ap["reminder"]))}</span>'
-        f'<span class="hud-pill" style="border-color:{st_cfg["primary_color"]}; color:{st_cfg["primary_color"]};">👥 {html.escape(assigned_str)}</span>'
+        f'<span class="hud-pill" {rem_pill_style}>🔔 {html.escape(str(ap["reminder"]))}</span>'
+        f'<span class="hud-pill" {usr_pill_style}>👥 {html.escape(assigned_str)}</span>'
         f'{push_tag}'
         f'</div>'
-        f'<div style="margin-top:8px; color:#c8bee6; font-size:0.88rem;">📝 <em>{html.escape(str(notes_text))}</em></div>'
+        f'<div style="margin-top:8px; color:{muted_color}; font-size:0.88rem;">📝 <em>{html.escape(str(notes_text))}</em></div>'
         f'</div>'
     )
     st.markdown(card_html, unsafe_allow_html=True)
@@ -2224,9 +2303,9 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
     active_edit_key = f"{key_prefix}_{ap['id']}"
     b1, b2, b3, b4, _ = st.columns([1.2, 1.0, 1.35, 1.0, 1.45])
     with b1:
-        toggle_lbl = "↩️ Riapri" if ap.get("completed") else "✅ Completa"
+        toggle_lbl = "↩️ Riapri" if is_completed else "✅ Completa"
         if st.button(toggle_lbl, key=f"{key_prefix}_toggle_{ap['id']}"):
-            ap["completed"] = not ap.get("completed")
+            ap["completed"] = not is_completed
             save_db(db_ref)
             st.rerun()
     with b2:
@@ -2689,8 +2768,10 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
             if cat_ok and user_ok:
                 map_scoped_appointments.append(ap)
 
-        online_visible_appointments = [
-            ap for ap in map_scoped_appointments if bool(ap.get("is_online"))
+        online_active_appointments = [
+            ap
+            for ap in map_scoped_appointments
+            if bool(ap.get("is_online")) and not bool(ap.get("completed"))
         ]
 
         geo_items = [
@@ -2858,7 +2939,7 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
             components.html(gta_vi_radar_wrapper, height=450, scrolling=False)
         with col_neural_right:
             render_neural_map_box(
-                online_items=online_visible_appointments,
+                online_items=online_active_appointments,
                 members_list=members,
                 ui_style=family_ui_style,
                 height=450,
