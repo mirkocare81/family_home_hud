@@ -28,12 +28,67 @@ from streamlit_calendar import calendar
 # -----------------------------------------------------------------------------
 # CONFIGURAZIONE PAGINA
 # -----------------------------------------------------------------------------
+ICON_FILE_PATH = "vice_family_icon.png"
+
+_page_icon = ICON_FILE_PATH if os.path.exists(ICON_FILE_PATH) else "🌴"
+
 st.set_page_config(
     page_title="VICE FAMILY // Agenda & Missioni",
-    page_icon="🌴",
+    page_icon=_page_icon,
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+def inject_home_screen_icon(icon_path: str = ICON_FILE_PATH) -> None:
+    """Inietta apple-touch-icon e icon nella pagina padre per l'aggiunta alla schermata Home."""
+    if not os.path.exists(icon_path):
+        return
+    try:
+        with open(icon_path, "rb") as f:
+            b64_img = base64.b64encode(f.read()).decode("ascii")
+        mime_type = (
+            "image/jpeg"
+            if icon_path.lower().endswith((".jpg", ".jpeg"))
+            else "image/png"
+        )
+        data_uri = f"data:{mime_type};base64,{b64_img}"
+        components.html(
+            f"""
+            <script>
+            (function() {{
+                const doc = window.parent.document;
+                const head = doc.head || doc.getElementsByTagName('head')[0];
+                if (!head) return;
+
+                function upsertLink(rel, sizes) {{
+                    const selector = sizes
+                        ? `link[rel="${{rel}}"][sizes="${{sizes}}"]`
+                        : `link[rel="${{rel}}"]`;
+                    let el = head.querySelector(selector);
+                    if (!el) {{
+                        el = doc.createElement('link');
+                        el.rel = rel;
+                        if (sizes) el.sizes = sizes;
+                        head.appendChild(el);
+                    }}
+                    el.href = "{data_uri}";
+                }}
+
+                upsertLink("apple-touch-icon", "180x180");
+                upsertLink("apple-touch-icon", "");
+                upsertLink("icon", "");
+            }})();
+            </script>
+            """,
+            height=0,
+            width=0,
+        )
+    except Exception:
+        pass
+
+
+inject_home_screen_icon()
 
 JSON_DB_PATH = "family_database.json"
 SQLITE_DB_PATH = "family_database.sqlite"
@@ -131,7 +186,6 @@ CSV_TEMPLATE_COLUMNS = [
 ]
 
 DB_IO_LOCK = threading.Lock()
-
 
 # -----------------------------------------------------------------------------
 # SICUREZZA PASSWORD (HASH SHA-256 CON SALT)
