@@ -1,16 +1,12 @@
-import base64
 import csv
 import hashlib
 import html
 import io
 import json
 import os
-import secrets
 import sqlite3
-import threading
-import time as pytime
 import uuid
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import folium
@@ -25,358 +21,468 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from streamlit_calendar import calendar
 
-# -----------------------------------------------------------------------------
-# CONFIGURAZIONE PAGINA
-# -----------------------------------------------------------------------------
-ICON_FILE_PATH = "vice_family_icon.png"
+# ==============================================================================
+# COSTANTI & CONFIGURAZIONE VICE FAMILY
+# ==============================================================================
+JSON_DB_PATH = "family_database.json"
+SQLITE_DB_PATH = "family_database.sqlite"
+PUSHOVER_MESSAGES_URL = "https://api.pushover.net/1/messages.json"
 
-_page_icon = ICON_FILE_PATH if os.path.exists(ICON_FILE_PATH) else "🌴"
+DEFAULT_UI_STYLE = {
+    "primary_color": "#ff2a85",
+    "secondary_color": "#00f0ff",
+    "accent_color": "#ff9e00",
+    "glow_intensity": 1.0,
+    "card_radius": 14,
+}
+
+CATEGORY_STYLES = {
+    "Famiglia": {"color": "#ff2a85", "badge": "F"},
+    "Scuola": {"color": "#00f0ff", "badge": "S"},
+    "Sport": {"color": "#00ff9d", "badge": "G"},
+    "Salute": {"color": "#ff9e00", "badge": "H"},
+    "Lavoro": {"color": "#a855f7", "badge": "W"},
+    "Online": {"color": "#38bdf8", "badge": "O"},
+}
+
+REMINDER_OPTIONS = [
+    "Nessuno",
+    "5 minuti prima",
+    "15 minuti prima",
+    "30 minuti prima",
+    "1 ora prima",
+    "2 ore prima",
+    "1 giorno prima",
+    "1 settimana prima",
+    "1 mese prima",
+]
+
+COMMON_TIMEZONES = [
+    "Europe/Rome",
+    "Europe/Berlin",
+    "Europe/Paris",
+    "Europe/Zurich",
+    "Europe/London",
+    "America/New_York",
+    "America/Los_Angeles",
+]
 
 st.set_page_config(
     page_title="VICE FAMILY // Agenda & Missioni",
-    page_icon=_page_icon,
+    page_icon="🌴",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 
-def inject_home_screen_icon(icon_path: str = ICON_FILE_PATH) -> None:
-    """Inietta apple-touch-icon e icon nella pagina padre per l'aggiunta alla schermata Home."""
-    if not os.path.exists(icon_path):
-        return
-    try:
-        with open(icon_path, "rb") as f:
-            b64_img = base64.b64encode(f.read()).decode("ascii")
-        mime_type = (
-            "image/jpeg"
-            if icon_path.lower().endswith((".jpg", ".jpeg"))
-            else "image/png"
-        )
-        data_uri = f"data:{mime_type};base64,{b64_img}"
-        components.html(
-            f"""
-            <script>
-            (function() {{
-                const doc = window.parent.document;
-                const head = doc.head || doc.getElementsByTagName('head')[0];
-                if (!head) return;
-
-                function upsertLink(rel, sizes) {{
-                    const selector = sizes
-                        ? `link[rel="${{rel}}"][sizes="${{sizes}}"]`
-                        : `link[rel="${{rel}}"]`;
-                    let el = head.querySelector(selector);
-                    if (!el) {{
-                        el = doc.createElement('link');
-                        el.rel = rel;
-                        if (sizes) el.sizes = sizes;
-                        head.appendChild(el);
-                    }}
-                    el.href = "{data_uri}";
-                }}
-
-                upsertLink("apple-touch-icon", "180x180");
-                upsertLink("apple-touch-icon", "");
-                upsertLink("icon", "");
-            }})();
-            </script>
-            """,
-            height=0,
-            width=0,
-        )
-    except Exception:
-        pass
+# ==============================================================================
+# SICUREZZA PASSWORD, FUSO ORARIO & STILE HUD
+# ==============================================================================
+def hash_password(plain_pwd: str) -> str:
+    salt = uuid.uuid4().hex
+    digest = hashlib.pbkdf2_hmac("sha256", plain_pwd.encode("utf-8"), salt.encode("utf-8"), 120_000).hex()
+    return f"{salt}${digest}"
 
 
-inject_home_screen_icon()
-
-JSON_DB_PATH = "family_database.json"
-SQLITE_DB_PATH = "family_database.sqlite"
-GITHUB_SYNC_INTERVAL_SEC = 120  # Ogni 2 minuti
-PUSHOVER_MESSAGES_URL = "https://api.pushover.net/1/messages.json"
-DEFAULT_TIMEZONE = "Europe/Rome"
-DEFAULT_TZ_OFFSET_HOURS = 0
-
-DEFAULT_UI_STYLE = {
-    "primary_color": "#ff2a85",     # Rosa neon Vice City
-    "secondary_color": "#00f0ff",   # Ciano neon
-    "accent_color": "#ff9e00",      # Tramonto ambra
-    "glow_intensity": 1.0,          # Moltiplicatore glow (0.0 - 2.5)
-    "card_radius": 12,              # Raggio bordi (px)
-}
-
-COMMON_TIMEZONES = [
-    "Europe/Rome",
-    "Europe/London",
-    "Europe/Berlin",
-    "Europe/Paris",
-    "Europe/Madrid",
-    "Europe/Zurich",
-    "America/New_York",
-    "America/Chicago",
-    "America/Los_Angeles",
-    "America/Sao_Paulo",
-    "Asia/Tokyo",
-    "UTC",
-]
-
-REMINDER_OPTIONS = [
-    "Nessun promemoria",
-    "5 minuti prima",
-    "10 minuti prima",
-    "15 minuti prima",
-    "30 minuti prima",
-    "1 ora prima",
-    "2 ore prima",
-    "4 ore prima",
-    "8 ore prima",
-    "12 ore prima",
-    "24 ore prima",
-    "2 giorni prima",
-    "3 giorni prima",
-    "5 giorni prima",
-    "1 settimana prima",
-    "2 settimane prima",
-    "3 settimane prima",
-    "1 mese prima",
-]
-
-REMINDER_DELTAS = {
-    "Nessun promemoria": None,
-    "5 minuti prima": timedelta(minutes=5),
-    "10 minuti prima": timedelta(minutes=10),
-    "15 minuti prima": timedelta(minutes=15),
-    "30 minuti prima": timedelta(minutes=30),
-    "1 ora prima": timedelta(hours=1),
-    "2 ore prima": timedelta(hours=2),
-    "4 ore prima": timedelta(hours=4),
-    "8 ore prima": timedelta(hours=8),
-    "12 ore prima": timedelta(hours=12),
-    "24 ore prima": timedelta(hours=24),
-    "2 giorni prima": timedelta(days=2),
-    "3 giorni prima": timedelta(days=3),
-    "5 giorni prima": timedelta(days=5),
-    "1 settimana prima": timedelta(weeks=1),
-    "2 settimane prima": timedelta(weeks=2),
-    "3 settimane prima": timedelta(weeks=3),
-    "1 mese prima": timedelta(days=30),
-}
-
-CATEGORY_STYLES = {
-    "Famiglia": {"color": "#ff2a85", "badge": "F"},
-    "Scuola / Sport": {"color": "#00f0ff", "badge": "S"},
-    "Salute": {"color": "#ff9e00", "badge": "+"},
-    "Lavoro / Commissioni": {"color": "#b84dff", "badge": "$"},
-    "Evento / Tempo Libero": {"color": "#00ff9d", "badge": "★"},
-}
-
-CSV_TEMPLATE_COLUMNS = [
-    "title",
-    "category",
-    "date",
-    "start_time",
-    "end_time",
-    "location",
-    "reminder",
-    "assigned_to",
-    "notes",
-    "completed",
-    "is_online",
-    "meeting_link",
-]
-
-DB_IO_LOCK = threading.Lock()
-
-
-# -----------------------------------------------------------------------------
-# SICUREZZA PASSWORD (HASH SHA-256 CON SALT)
-# -----------------------------------------------------------------------------
-def hash_password(plain_password: str, salt: str | None = None) -> str:
-    pwd = str(plain_password or "")
-    use_salt = salt or secrets.token_hex(8)
-    digest = hashlib.sha256(f"{use_salt}:{pwd}".encode("utf-8")).hexdigest()
-    return f"sha256${use_salt}${digest}"
-
-
-def verify_password(plain_password: str, stored_secret: str) -> bool:
-    pwd = str(plain_password or "")
-    sec = str(stored_secret or "")
-    if not sec:
-        return pwd == ""
-    if sec.startswith("sha256$"):
-        parts = sec.split("$", 2)
-        if len(parts) == 3:
-            _, salt, expected_hash = parts
-            computed = hashlib.sha256(f"{salt}:{pwd}".encode("utf-8")).hexdigest()
-            return secrets.compare_digest(computed, expected_hash)
+def verify_password(plain_pwd: str, stored_hash: str) -> bool:
+    if not plain_pwd or not stored_hash:
         return False
-    return secrets.compare_digest(pwd, sec)
+    if "$" not in stored_hash:
+        return plain_pwd == stored_hash
+    salt, digest = stored_hash.split("$", 1)
+    check = hashlib.pbkdf2_hmac("sha256", plain_pwd.encode("utf-8"), salt.encode("utf-8"), 120_000).hex()
+    return check == digest
 
 
-def ensure_hashed_secret(raw_or_hashed: str, default_plain: str = "1234") -> str:
-    val = str(raw_or_hashed or "").strip()
-    if not val:
-        val = default_plain
-    if val.startswith("sha256$"):
-        return val
-    return hash_password(val)
+def get_family_ui_style(source_obj: dict | None) -> dict:
+    raw = (source_obj or {}).get("ui_style") if isinstance(source_obj, dict) else {}
+    merged = dict(DEFAULT_UI_STYLE)
+    if isinstance(raw, dict):
+        merged.update({k: v for k, v in raw.items() if v is not None})
+    return merged
+
+
+def get_family_timezone_name(family_obj: dict) -> str:
+    tz_name = str((family_obj or {}).get("timezone") or "Europe/Rome").strip()
+    try:
+        ZoneInfo(tz_name)
+        return tz_name
+    except Exception:
+        return "Europe/Rome"
+
+
+def get_family_tz_offset_hours(family_obj: dict) -> int:
+    try:
+        return int((family_obj or {}).get("timezone_offset_hours", 0))
+    except Exception:
+        return 0
+
+
+def format_family_tz_label(family_obj: dict) -> str:
+    tz_name = get_family_timezone_name(family_obj)
+    offset = get_family_tz_offset_hours(family_obj)
+    return f"{tz_name} ({offset:+d}h)" if offset != 0 else tz_name
+
+
+def family_now(family_obj: dict) -> datetime:
+    tz = ZoneInfo(get_family_timezone_name(family_obj))
+    offset = get_family_tz_offset_hours(family_obj)
+    return datetime.now(tz) + timedelta(hours=offset)
 
 
 def _hex_to_rgba(hex_color: str, alpha: float) -> str:
-    c = str(hex_color or "#ff2a85").strip().lstrip("#")
-    if len(c) != 6:
-        c = "ff2a85"
-    try:
-        r = int(c[0:2], 16)
-        g = int(c[2:4], 16)
-        b = int(c[4:6], 16)
-        a = max(0.0, min(1.0, float(alpha)))
-        return f"rgba({r}, {g}, {b}, {a:.2f})"
-    except ValueError:
-        return f"rgba(255, 42, 133, {alpha:.2f})"
+    clean = (hex_color or "#ff2a85").lstrip("#")
+    if len(clean) != 6:
+        clean = "ff2a85"
+    r = int(clean[0:2], 16)
+    g = int(clean[2:4], 16)
+    b = int(clean[4:6], 16)
+    return f"rgba({r}, {g}, {b}, {alpha:.2f})"
 
 
-def get_family_ui_style(family_obj: dict | None) -> dict:
-    base = dict(DEFAULT_UI_STYLE)
-    if isinstance(family_obj, dict):
-        saved = family_obj.get("ui_style")
-        if isinstance(saved, dict):
-            for k in ("primary_color", "secondary_color", "accent_color"):
-                v = str(saved.get(k) or "").strip()
-                if v.startswith("#") and len(v) == 7:
-                    base[k] = v
-            try:
-                base["glow_intensity"] = max(0.0, min(2.5, float(saved.get("glow_intensity", 1.0))))
-            except (TypeError, ValueError):
-                pass
-            try:
-                base["card_radius"] = max(2, min(28, int(saved.get("card_radius", 12))))
-            except (TypeError, ValueError):
-                pass
-    return base
+def inject_gta_vi_css(ui_style: dict | None = None) -> None:
+    st_cfg = get_family_ui_style(ui_style)
+    c_prim = st_cfg["primary_color"]
+    c_sec = st_cfg["secondary_color"]
+    c_acc = st_cfg["accent_color"]
+    glow = float(st_cfg["glow_intensity"])
+    rad = int(st_cfg["card_radius"])
+
+    st.markdown(
+        f"""
+        <style>
+        .stApp {{
+            background: radial-gradient(circle at 15% 10%, {_hex_to_rgba(c_prim, 0.14)}, transparent 45%),
+                        radial-gradient(circle at 85% 20%, {_hex_to_rgba(c_sec, 0.12)}, transparent 45%),
+                        #080510;
+            color: #f8f5ff;
+        }}
+        .vice-hero {{
+            background: linear-gradient(135deg, rgba(24, 11, 52, 0.92), rgba(11, 6, 26, 0.96));
+            border: 1.5px solid {_hex_to_rgba(c_prim, 0.65)};
+            border-radius: {rad}px;
+            padding: 20px 24px;
+            box-shadow: 0 0 {round(20 * glow)}px {_hex_to_rgba(c_prim, min(0.8, 0.35 * glow))};
+            margin-bottom: 16px;
+        }}
+        .vice-hero-title {{
+            margin: 4px 0 6px 0;
+            font-size: 2rem;
+            font-weight: 900;
+            letter-spacing: 1px;
+            background: linear-gradient(90deg, {c_prim}, {c_sec}, {c_acc});
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }}
+        .vice-hero-sub {{
+            margin: 0;
+            color: #d6ccf5;
+            font-size: 0.96rem;
+        }}
+        .mission-card {{
+            background: linear-gradient(145deg, rgba(22, 11, 46, 0.92), rgba(10, 6, 22, 0.96));
+            border-left: 5px solid {c_prim};
+            border-top: 1px solid rgba(255,255,255,0.08);
+            border-right: 1px solid rgba(255,255,255,0.08);
+            border-bottom: 1px solid rgba(255,255,255,0.08);
+            border-radius: {rad}px;
+            padding: 14px 16px;
+            margin-bottom: 12px;
+            box-shadow: 0 0 {round(12 * glow)}px {_hex_to_rgba(c_prim, min(0.6, 0.18 * glow))};
+        }}
+        .hud-pill {{
+            display: inline-block;
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-size: 0.76rem;
+            font-weight: 700;
+            border: 1px solid {_hex_to_rgba(c_sec, 0.65)};
+            color: {c_sec};
+            background: rgba(0, 240, 255, 0.07);
+            margin-right: 6px;
+            margin-bottom: 4px;
+        }}
+        .sync-box {{
+            background: rgba(18, 9, 38, 0.9);
+            border: 1px solid {_hex_to_rgba(c_sec, 0.45)};
+            border-radius: {rad}px;
+            padding: 12px 16px;
+            margin-top: 10px;
+        }}
+        .vice-calendar-shell .fc {{
+            background: rgba(13, 7, 28, 0.92);
+            color: #f8f5ff;
+            border-radius: {rad}px;
+            padding: 10px;
+            border: 1px solid {_hex_to_rgba(c_sec, 0.35)};
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
-# -----------------------------------------------------------------------------
-# HELPER FUSO ORARIO FAMIGLIA
-# -----------------------------------------------------------------------------
-def get_family_timezone_name(family_obj: dict | None) -> str:
-    if isinstance(family_obj, dict):
-        tz_val = str(family_obj.get("timezone") or "").strip()
-        if tz_val:
-            try:
-                ZoneInfo(tz_val)
-                return tz_val
-            except Exception:
-                pass
-    return DEFAULT_TIMEZONE
+# ==============================================================================
+# DATABASE JSON + SQLITE & GITHUB SYNC
+# ==============================================================================
+def default_github_config() -> dict:
+    return {
+        "enabled": False,
+        "auto_sync_enabled": True,
+        "token": "",
+        "owner": "",
+        "repo": "",
+        "path": JSON_DB_PATH,
+        "branch": "main",
+        "last_sync": "",
+        "last_sync_mode": "",
+        "last_sync_status": "",
+    }
 
 
-def get_family_zoneinfo(family_obj: dict | None) -> ZoneInfo:
-    return ZoneInfo(get_family_timezone_name(family_obj))
+def _build_default_family_entry(
+    password_plain: str = "vice2026",
+    timezone_name: str = "Europe/Rome",
+    members_seed: list | None = None,
+    appointments_seed: list | None = None,
+) -> dict:
+    members = members_seed if members_seed is not None else [
+        {
+            "name": "Mirko",
+            "role": "Admin",
+            "color": "#ff2a85",
+            "icon": "M",
+            "pushover_user_key": "",
+            "password_hash": hash_password("mirko2026"),
+        },
+        {
+            "name": "Elena",
+            "role": "Membro",
+            "color": "#00f0ff",
+            "icon": "E",
+            "pushover_user_key": "",
+            "password_hash": hash_password("elena2026"),
+        },
+    ]
+    return {
+        "password": hash_password(password_plain),
+        "timezone": timezone_name,
+        "timezone_offset_hours": 0,
+        "ui_style": dict(DEFAULT_UI_STYLE),
+        "members": members,
+        "appointments": appointments_seed if appointments_seed is not None else [],
+        "meeting_links": [
+            {"label": "Google Meet Famiglia", "url": "https://meet.google.com/new"},
+        ],
+        "pushover_config": {
+            "api_token": "",
+            "default_user_key": "",
+            "priority": 0,
+        },
+    }
 
 
-def get_family_tz_offset_hours(family_obj: dict | None) -> int:
-    if isinstance(family_obj, dict):
-        raw = family_obj.get("timezone_offset_hours", DEFAULT_TZ_OFFSET_HOURS)
-        try:
-            val = int(raw)
-            return max(-12, min(14, val))
-        except (TypeError, ValueError):
-            pass
-    return DEFAULT_TZ_OFFSET_HOURS
+def _default_db_payload() -> dict:
+    return {
+        "families": {
+            "Famiglia Rossi": _build_default_family_entry("vice2026"),
+        },
+        "github_sync": default_github_config(),
+    }
 
 
-def format_family_tz_label(family_obj: dict | None) -> str:
-    tz_name = get_family_timezone_name(family_obj)
-    offset = get_family_tz_offset_hours(family_obj)
-    if offset > 0:
-        return f"{tz_name} ({offset:+d}h)"
-    if offset < 0:
-        return f"{tz_name} ({offset:+d}h)"
-    return tz_name
-
-
-def family_now(family_obj: dict | None) -> datetime:
-    base_dt = datetime.now(get_family_zoneinfo(family_obj)).replace(tzinfo=None)
-    offset = get_family_tz_offset_hours(family_obj)
-    if offset:
-        base_dt = base_dt + timedelta(hours=offset)
-    return base_dt
-
-
-# -----------------------------------------------------------------------------
-# LETTURA SEGRETI (ST.SECRETS / AMBIENTE) & SANITIZZAZIONE JSON
-# -----------------------------------------------------------------------------
-def _read_secret(section: str, key: str, env_keys: list[str] | None = None, default: str = "") -> str:
-    try:
-        if section and section in st.secrets and key in st.secrets[section]:
-            val = str(st.secrets[section][key] or "").strip()
-            if val:
-                return val
-        if key in st.secrets:
-            val = str(st.secrets[key] or "").strip()
-            if val:
-                return val
-    except Exception:
-        pass
-
-    for ek in (env_keys or []):
-        val = str(os.environ.get(ek, "") or "").strip()
-        if val:
-            return val
-    return default
-
-
-def get_resolved_github_token(gh_cfg: dict | None = None) -> str:
-    sec_tok = _read_secret("github_sync", "token", ["GITHUB_TOKEN", "GH_TOKEN"], "")
-    if sec_tok:
-        return sec_tok
-    if isinstance(gh_cfg, dict):
-        return str(gh_cfg.get("token") or "").strip()
-    return ""
-
-
-def get_resolved_pushover_credentials(po_cfg: dict | None = None) -> tuple[str, str]:
-    api_token = _read_secret("pushover", "api_token", ["PUSHOVER_API_TOKEN"], "")
-    if not api_token and isinstance(po_cfg, dict):
-        api_token = str(po_cfg.get("api_token") or "").strip()
-
-    default_user_key = _read_secret("pushover", "default_user_key", ["PUSHOVER_USER_KEY"], "")
-    if not default_user_key and isinstance(po_cfg, dict):
-        default_user_key = str(po_cfg.get("default_user_key") or "").strip()
-
-    return api_token, default_user_key
-
-
-def _sanitize_secrets_for_disk(data: dict) -> dict:
-    """Rimuove token sensibili in chiaro prima di scrivere su disco o sincronizzare su GitHub."""
-    clean = json.loads(json.dumps(data, ensure_ascii=False))
-    gh = clean.get("github_sync")
-    if isinstance(gh, dict):
-        gh["token"] = ""
-    for _, fam in clean.get("families", {}).items():
+def _sanitize_db_for_disk(db_payload: dict) -> dict:
+    clean = json.loads(json.dumps(db_payload))
+    gh = clean.setdefault("github_sync", default_github_config())
+    gh["token"] = ""
+    for fam in clean.get("families", {}).values():
         po = fam.get("pushover_config")
         if isinstance(po, dict):
             po["api_token"] = ""
     return clean
 
 
-# -----------------------------------------------------------------------------
-# PUSHOVER CLIENT
-# -----------------------------------------------------------------------------
+def _init_sqlite() -> None:
+    with sqlite3.connect(SQLITE_DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+
+def load_db() -> dict:
+    _init_sqlite()
+    if os.path.exists(JSON_DB_PATH):
+        try:
+            with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("families"), dict) and data["families"]:
+                data.setdefault("github_sync", default_github_config())
+                return data
+        except Exception:
+            pass
+
+    try:
+        with sqlite3.connect(SQLITE_DB_PATH) as conn:
+            row = conn.execute("SELECT payload_json FROM app_state WHERE id = 1").fetchone()
+            if row and row[0]:
+                data = json.loads(row[0])
+                if isinstance(data, dict) and isinstance(data.get("families"), dict) and data["families"]:
+                    data.setdefault("github_sync", default_github_config())
+                    return data
+    except Exception:
+        pass
+
+    payload = _default_db_payload()
+    save_db(payload)
+    return payload
+
+
+def save_db(db_payload: dict) -> None:
+    _init_sqlite()
+    sanitized = _sanitize_db_for_disk(db_payload)
+    serialized = json.dumps(sanitized, ensure_ascii=False, indent=2)
+    try:
+        with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
+            f.write(serialized)
+    except Exception:
+        pass
+    try:
+        with sqlite3.connect(SQLITE_DB_PATH) as conn:
+            conn.execute(
+                """
+                INSERT INTO app_state (id, payload_json, updated_at)
+                VALUES (1, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at
+                """,
+                (serialized, datetime.now().isoformat()),
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def get_resolved_github_token(gh_cfg: dict | None) -> str:
+    cfg = gh_cfg or {}
+    try:
+        if "github_sync" in st.secrets:
+            tok = str(st.secrets["github_sync"].get("token", "") or "").strip()
+            if tok:
+                return tok
+    except Exception:
+        pass
+    env_tok = str(os.environ.get("GITHUB_TOKEN", "") or os.environ.get("GH_TOKEN", "") or "").strip()
+    if env_tok:
+        return env_tok
+    return str(cfg.get("token", "") or "").strip()
+
+
+def record_github_sync_result(mode: str, ok: bool, detail: str) -> None:
+    db_ref = st.session_state.get("db")
+    if not isinstance(db_ref, dict):
+        return
+    gh_cfg = db_ref.setdefault("github_sync", default_github_config())
+    gh_cfg["last_sync"] = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    gh_cfg["last_sync_mode"] = mode
+    gh_cfg["last_sync_status"] = ("OK — " if ok else "Errore — ") + str(detail)
+    save_db(db_ref)
+
+
+def push_json_to_github(gh_cfg: dict, mode: str = "manuale") -> tuple[bool, str]:
+    import base64
+
+    token = get_resolved_github_token(gh_cfg)
+    owner = str(gh_cfg.get("owner", "") or "").strip()
+    repo = str(gh_cfg.get("repo", "") or "").strip()
+    path = str(gh_cfg.get("path", JSON_DB_PATH) or JSON_DB_PATH).strip().lstrip("/")
+    branch = str(gh_cfg.get("branch", "main") or "main").strip()
+
+    if not (token and owner and repo and path):
+        return False, "Configura token, owner, repository e percorso file."
+
+    db_current = st.session_state.get("db")
+    if isinstance(db_current, dict):
+        payload_dict = _sanitize_db_for_disk(db_current)
+    elif os.path.exists(JSON_DB_PATH):
+        with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
+            payload_dict = _sanitize_db_for_disk(json.load(f))
+    else:
+        return False, "Nessun database locale disponibile da sincronizzare."
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    api_url = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}"
+
+    try:
+        sha = None
+        get_resp = requests.get(api_url, headers=headers, params={"ref": branch}, timeout=15)
+        if get_resp.status_code == 200:
+            sha = (get_resp.json() or {}).get("sha")
+        elif get_resp.status_code not in (404,):
+            return False, f"Lettura file GitHub HTTP {get_resp.status_code}"
+
+        encoded = base64.b64encode(json.dumps(payload_dict, ensure_ascii=False, indent=2).encode("utf-8")).decode("ascii")
+        body = {
+            "message": f"VICE FAMILY sync ({mode}) - {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            "content": encoded,
+            "branch": branch,
+        }
+        if sha:
+            body["sha"] = sha
+
+        put_resp = requests.put(api_url, headers=headers, json=body, timeout=15)
+        if put_resp.status_code in (200, 201):
+            commit_sha = (((put_resp.json() or {}).get("commit") or {}).get("sha") or "")[:7]
+            return True, f"{owner}/{repo}:{path} ({branch}) commit {commit_sha or 'ok'}"
+        return False, f"Scrittura GitHub HTTP {put_resp.status_code}: {put_resp.text[:200]}"
+    except requests.RequestException as exc:
+        return False, f"Errore di rete GitHub: {exc}"
+
+
+# ==============================================================================
+# PUSHOVER NOTIFICHE & PROMEMORIA AUTOMATICI
+# ==============================================================================
+def get_resolved_pushover_credentials(po_cfg: dict | None) -> tuple[str, str]:
+    cfg = po_cfg or {}
+    token = ""
+    user_key = ""
+    try:
+        if "pushover" in st.secrets:
+            token = str(st.secrets["pushover"].get("api_token", "") or "").strip()
+            user_key = str(st.secrets["pushover"].get("default_user_key", "") or "").strip()
+    except Exception:
+        pass
+    if not token:
+        token = str(os.environ.get("PUSHOVER_API_TOKEN", "") or cfg.get("api_token", "") or "").strip()
+    if not user_key:
+        user_key = str(os.environ.get("PUSHOVER_USER_KEY", "") or cfg.get("default_user_key", "") or "").strip()
+    return token, user_key
+
+
 def send_pushover_notification(
     message: str,
-    user_key: str,
-    api_token: str,
+    user_key: str = "",
     title: str = "VICE FAMILY",
     priority: int = 0,
     url: str = "",
     url_title: str = "",
+    api_token: str = "",
 ) -> tuple[bool, str]:
-    token = str(api_token or "").strip()
-    target_user = str(user_key or "").strip()
+    env_token, env_user = get_resolved_pushover_credentials({})
+    token = (api_token or env_token).strip()
+    target_user = (user_key or env_user).strip()
+
     if not token:
-        return False, "Pushover API token mancante (imposta PUSHOVER_API_TOKEN, st.secrets o il pannello)."
+        return False, "Pushover API token mancante."
     if not target_user:
         return False, "Pushover user/group key mancante."
     if not str(message or "").strip():
@@ -396,798 +502,222 @@ def send_pushover_notification(
 
     try:
         resp = requests.post(PUSHOVER_MESSAGES_URL, data=payload, timeout=10)
-        body = resp.json() if resp.content else {}
-        if resp.status_code == 200 and int(body.get("status", 0)) == 1:
+        resp_json = resp.json() if resp.content else {}
+        if resp.status_code == 200 and int(resp_json.get("status", 0)) == 1:
             return True, "Notifica Pushover inviata"
-        errors = body.get("errors")
-        if isinstance(errors, list) and errors:
-            return False, f"Pushover: {', '.join(str(e) for e in errors)}"
-        return False, f"Errore Pushover HTTP {resp.status_code}"
+        errs = resp_json.get("errors")
+        if isinstance(errs, list) and errs:
+            return False, f"Pushover: {', '.join(str(e) for e in errs)}"
+        return False, f"Errore HTTP {resp.status_code}"
     except requests.RequestException as exc:
-        return False, f"Errore di rete Pushover: {exc}"
+        return False, f"Errore rete Pushover: {exc}"
 
 
-# -----------------------------------------------------------------------------
-# CONFIGURAZIONE GITHUB & SINCRONIZZAZIONE (MANUALE + BACKGROUND 2 MIN)
-# -----------------------------------------------------------------------------
-def default_github_config() -> dict:
-    resolved_token = get_resolved_github_token({})
-    return {
-        "enabled": bool(resolved_token),
-        "auto_sync_enabled": True,
-        "token": resolved_token,
-        "owner": _read_secret("github_sync", "owner", ["GITHUB_OWNER"], ""),
-        "repo": _read_secret("github_sync", "repo", ["GITHUB_REPO"], ""),
-        "path": _read_secret("github_sync", "path", ["GITHUB_PATH"], JSON_DB_PATH) or JSON_DB_PATH,
-        "branch": _read_secret("github_sync", "branch", ["GITHUB_BRANCH"], "main") or "main",
-        "last_sync": "",
-        "last_sync_mode": "",
-        "last_sync_status": "",
+def _reminder_lead_delta(reminder_label: str) -> timedelta | None:
+    mapping = {
+        "5 minuti prima": timedelta(minutes=5),
+        "15 minuti prima": timedelta(minutes=15),
+        "30 minuti prima": timedelta(minutes=30),
+        "1 ora prima": timedelta(hours=1),
+        "2 ore prima": timedelta(hours=2),
+        "1 giorno prima": timedelta(days=1),
+        "1 settimana prima": timedelta(weeks=1),
+        "1 mese prima": timedelta(days=30),
     }
+    return mapping.get(reminder_label)
 
 
-def push_json_to_github(gh_cfg: dict, mode: str = "manuale") -> tuple[bool, str]:
-    """Carica o aggiorna family_database.json (senza token in chiaro) su GitHub."""
-    token = get_resolved_github_token(gh_cfg)
-    owner = (gh_cfg.get("owner") or "").strip()
-    repo = (gh_cfg.get("repo") or "").strip()
-    path = (gh_cfg.get("path") or JSON_DB_PATH).strip().lstrip("/")
-    branch = (gh_cfg.get("branch") or "main").strip() or "main"
-
-    if not token or not owner or not repo:
-        return False, "Configura Token GitHub (in ambiente/secrets o pannello), Owner e Repo."
-
-    with DB_IO_LOCK:
-        if not os.path.exists(JSON_DB_PATH):
-            return False, f"File locale {JSON_DB_PATH} non trovato."
-        with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
-            disk_obj = json.load(f)
-
-    sanitized_obj = _sanitize_secrets_for_disk(disk_obj)
-    raw_content = json.dumps(sanitized_obj, indent=2, ensure_ascii=False)
-
-    api_url = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}"
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-
-    sha = None
-    try:
-        get_resp = requests.get(api_url, headers=headers, params={"ref": branch}, timeout=12)
-        if get_resp.status_code == 200:
-            sha = get_resp.json().get("sha")
-        elif get_resp.status_code not in (404,):
-            err = get_resp.json().get("message") if get_resp.content else f"HTTP {get_resp.status_code}"
-            return False, f"Errore lettura file su GitHub: {err}"
-    except requests.RequestException as exc:
-        return False, f"Errore di rete su GitHub (GET): {exc}"
-
-    encoded_content = base64.b64encode(raw_content.encode("utf-8")).decode("ascii")
-    payload = {
-        "message": f"Sync {path} ({mode}) - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-        "content": encoded_content,
-        "branch": branch,
-    }
-    if sha:
-        payload["sha"] = sha
-
-    try:
-        put_resp = requests.put(api_url, headers=headers, json=payload, timeout=15)
-        data = put_resp.json() if put_resp.content else {}
-        if put_resp.status_code in (200, 201):
-            commit_sha = (data.get("commit") or {}).get("sha", "")[:7]
-            return True, f"Sincronizzato su GitHub ({commit_sha or 'OK'})"
-        err_msg = data.get("message") or f"HTTP {put_resp.status_code}"
-        return False, f"Errore salvataggio su GitHub: {err_msg}"
-    except requests.RequestException as exc:
-        return False, f"Errore di rete su GitHub (PUT): {exc}"
+def get_active_reminders(family_obj: dict, active_user: str = "Tutti") -> list[tuple[dict, datetime]]:
+    now_fam = family_now(family_obj).replace(tzinfo=None)
+    active_list = []
+    for ap in family_obj.get("appointments", []):
+        if ap.get("completed"):
+            continue
+        assigned = ap.get("assigned_to", [])
+        if active_user != "Tutti" and assigned and active_user not in assigned:
+            continue
+        delta = _reminder_lead_delta(ap.get("reminder", ""))
+        if delta is None:
+            continue
+        try:
+            start_dt = datetime.strptime(f"{ap['date']} {ap['start_time']}", "%Y-%m-%d %H:%M")
+        except Exception:
+            continue
+        trigger_dt = start_dt - delta
+        if trigger_dt <= now_fam <= (start_dt + timedelta(hours=2)):
+            active_list.append((ap, start_dt))
+    return active_list
 
 
-# -----------------------------------------------------------------------------
-# PERSISTENZA JSON + SQLITE
-# -----------------------------------------------------------------------------
-def _build_default_family_entry(
-    password_plain: str = "vice2026",
-    timezone_name: str = DEFAULT_TIMEZONE,
-    members_seed: list[dict] | None = None,
-    appointments_seed: list[dict] | None = None,
-) -> dict:
-    default_po_token, default_po_user = get_resolved_pushover_credentials({})
-    if members_seed is None:
-        members_seed = [
-            {
-                "name": "Mirko",
-                "role": "Admin",
-                "color": "#00f0ff",
-                "icon": "M",
-                "pushover_user_key": "",
-                "password_hash": hash_password("mirko2026"),
-            },
-            {
-                "name": "Elena",
-                "role": "Membro",
-                "color": "#ff2a85",
-                "icon": "E",
-                "pushover_user_key": "",
-                "password_hash": hash_password("elena2026"),
-            },
-            {
-                "name": "Leo",
-                "role": "Membro",
-                "color": "#ff9e00",
-                "icon": "L",
-                "pushover_user_key": "",
-                "password_hash": hash_password("leo2026"),
-            },
-        ]
-    if appointments_seed is None:
-        appointments_seed = [
-            {
-                "id": "MIS-1001",
-                "title": "Visita Dentistica Leo",
-                "category": "Salute",
-                "date": str(date.today() + timedelta(days=1)),
-                "start_time": "16:30",
-                "end_time": "17:30",
-                "location": "Piazza della Loggia, Brescia",
-                "lat": 45.5398,
-                "lon": 10.2191,
-                "is_online": False,
-                "meeting_link": "",
-                "reminder": "1 ora prima",
-                "assigned_to": ["Mirko", "Elena", "Leo"],
-                "notes": "Portare tessera sanitaria e radiografia precedente.",
-                "completed": False,
-                "push_last_sent": "",
-                "reminder_push_sent": {},
-            }
-        ]
-    return {
-        "password": ensure_hashed_secret(password_plain, "vice2026"),
-        "timezone": timezone_name,
-        "timezone_offset_hours": DEFAULT_TZ_OFFSET_HOURS,
-        "ui_style": dict(DEFAULT_UI_STYLE),
-        "pushover_config": {
-            "api_token": default_po_token,
-            "default_user_key": default_po_user,
-            "priority": 0,
-        },
-        "meeting_links": [
-            {
-                "label": "Google Meet Famiglia",
-                "url": "https://meet.google.com/new",
-            },
-            {
-                "label": "Zoom Stanza Principale",
-                "url": "https://zoom.us/j/1234567890",
-            },
-        ],
-        "members": members_seed,
-        "appointments": appointments_seed,
-    }
+def process_automatic_pushover_reminders(family_obj: dict, db_ref: dict) -> list[str]:
+    po_cfg = family_obj.get("pushover_config", {})
+    token, default_user = get_resolved_pushover_credentials(po_cfg)
+    if not token:
+        return []
+    priority = int(po_cfg.get("priority", 0))
+    members_map = {m["name"]: m for m in family_obj.get("members", [])}
+    now_str = family_now(family_obj).strftime("%d/%m/%Y %H:%M")
+    sent_logs = []
 
+    for ap, start_dt in get_active_reminders(family_obj, active_user="Tutti"):
+        rem_label = ap.get("reminder", "")
+        sent_dict = ap.setdefault("reminder_push_sent", {})
+        if sent_dict.get(rem_label):
+            continue
 
-def default_db() -> dict:
-    return {
-        "github_sync": default_github_config(),
-        "families": {
-            "Famiglia Rossi": _build_default_family_entry("vice2026"),
-        },
-    }
+        targets = []
+        for m_name in ap.get("assigned_to", []):
+            m_key = str((members_map.get(m_name) or {}).get("pushover_user_key") or "").strip()
+            if m_key and m_key not in targets:
+                targets.append(m_key)
+        if not targets and default_user:
+            targets.append(default_user)
 
+        if not targets:
+            continue
 
-def sync_sqlite(data: dict) -> None:
-    conn = sqlite3.connect(SQLITE_DB_PATH)
-    cur = conn.cursor()
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS families (
-            family_name TEXT PRIMARY KEY,
-            password TEXT NOT NULL,
-            members_json TEXT NOT NULL
+        msg = (
+            f"{ap.get('title', 'Missione')} — {start_dt.strftime('%d/%m/%Y %H:%M')} "
+            f"({rem_label}) | Luogo: {ap.get('location', 'N/D')}"
         )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS appointments (
-            id TEXT PRIMARY KEY,
-            family_name TEXT NOT NULL,
-            title TEXT NOT NULL,
-            category TEXT,
-            date TEXT,
-            start_time TEXT,
-            end_time TEXT,
-            location TEXT,
-            lat REAL,
-            lon REAL,
-            reminder TEXT,
-            assigned_json TEXT,
-            notes TEXT,
-            completed INTEGER
-        )
-        """
-    )
-    cur.execute("DELETE FROM families")
-    cur.execute("DELETE FROM appointments")
-    for fam_name, fam_data in data.get("families", {}).items():
-        cur.execute(
-            "INSERT INTO families (family_name, password, members_json) VALUES (?, ?, ?)",
-            (
-                fam_name,
-                fam_data.get("password", ""),
-                json.dumps(fam_data.get("members", []), ensure_ascii=False),
-            ),
-        )
-        for app_item in fam_data.get("appointments", []):
-            cur.execute(
-                """
-                INSERT INTO appointments
-                (id, family_name, title, category, date, start_time, end_time, location, lat, lon, reminder, assigned_json, notes, completed)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    app_item.get("id"),
-                    fam_name,
-                    app_item.get("title"),
-                    app_item.get("category"),
-                    app_item.get("date"),
-                    app_item.get("start_time"),
-                    app_item.get("end_time"),
-                    app_item.get("location"),
-                    app_item.get("lat"),
-                    app_item.get("lon"),
-                    app_item.get("reminder"),
-                    json.dumps(app_item.get("assigned_to", []), ensure_ascii=False),
-                    app_item.get("notes", ""),
-                    1 if app_item.get("completed") else 0,
-                ),
+        link = str(ap.get("meeting_link") or "").strip() if ap.get("is_online") else ""
+        any_ok = False
+        for u_key in targets:
+            ok, _ = send_pushover_notification(
+                message=msg,
+                user_key=u_key,
+                title=f"PROMEMORIA // {ap.get('category', 'FAMIGLIA').upper()}",
+                priority=priority,
+                url=link,
+                url_title="Apri meeting" if link else "",
+                api_token=token,
             )
-    conn.commit()
-    conn.close()
+            if ok:
+                any_ok = True
+
+        if any_ok:
+            sent_dict[rem_label] = now_str
+            ap["push_last_sent"] = now_str
+            save_db(db_ref)
+            sent_logs.append(f"{ap.get('title')} ({rem_label})")
+
+    return sent_logs
 
 
-def _normalize_db_structure(data: dict) -> dict:
-    base_gh = default_github_config()
-    gh_saved = data.get("github_sync") or {}
-    merged_gh = {**base_gh, **{k: v for k, v in gh_saved.items() if v is not None}}
-    merged_gh["token"] = get_resolved_github_token(merged_gh)
-    data["github_sync"] = merged_gh
-
-    if not data.get("families"):
-        data["families"] = {"Famiglia Rossi": _build_default_family_entry("vice2026")}
-
-    for _, fam in data.get("families", {}).items():
-        fam["password"] = ensure_hashed_secret(fam.get("password", ""), "vice2026")
-        fam["timezone"] = get_family_timezone_name(fam)
-        fam["timezone_offset_hours"] = get_family_tz_offset_hours(fam)
-        fam["ui_style"] = get_family_ui_style(fam)
-
-        po_saved = fam.get("pushover_config") or {}
-        res_tok, res_user = get_resolved_pushover_credentials(po_saved)
-        try:
-            prio_val = int(po_saved.get("priority", 0))
-            if prio_val not in (-2, -1, 0, 1):
-                prio_val = 0
-        except (TypeError, ValueError):
-            prio_val = 0
-
-        fam["pushover_config"] = {
-            "api_token": res_tok,
-            "default_user_key": res_user,
-            "priority": prio_val,
-        }
-        fam.pop("whatsapp_config", None)
-
-        fam.setdefault("meeting_links", [])
-        clean_links = []
-        for item in fam.get("meeting_links", []):
-            if isinstance(item, dict) and str(item.get("url") or "").strip():
-                url_str = str(item.get("url")).strip()
-                lbl_str = str(item.get("label") or "").strip() or url_str
-                clean_links.append({"label": lbl_str, "url": url_str})
-            elif isinstance(item, str) and item.strip():
-                clean_links.append({"label": item.strip(), "url": item.strip()})
-        fam["meeting_links"] = clean_links
-
-        for m in fam.get("members", []):
-            m.setdefault("pushover_user_key", "")
-            m.pop("phone", None)
-            raw_mpwd = str(m.get("password_hash") or m.get("password") or "").strip()
-            if not raw_mpwd:
-                raw_mpwd = f"{str(m.get('name', 'utente')).lower().replace(' ', '')}2026"
-            m["password_hash"] = ensure_hashed_secret(raw_mpwd, "utente2026")
-            m.pop("password", None)
-
-        for ap in fam.get("appointments", []):
-            ap.setdefault("push_last_sent", ap.get("wa_last_sent", ""))
-            ap.pop("wa_last_sent", None)
-            ap.setdefault("is_online", False)
-            ap.setdefault("meeting_link", "")
-            raw_sent_map = ap.get("reminder_push_sent")
-            ap["reminder_push_sent"] = dict(raw_sent_map) if isinstance(raw_sent_map, dict) else {}
-    return data
-
-
-def load_db() -> dict:
-    with DB_IO_LOCK:
-        if not os.path.exists(JSON_DB_PATH):
-            data = default_db()
-            disk_payload = _sanitize_secrets_for_disk(data)
-            with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
-                json.dump(disk_payload, f, indent=2, ensure_ascii=False)
-            sync_sqlite(data)
-            return data
-
-        try:
-            with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
-                raw_text = f.read()
-            if not raw_text.strip():
-                raise ValueError("File family_database.json vuoto")
-            data = json.loads(raw_text)
-            if not isinstance(data, dict):
-                raise ValueError("Struttura JSON non valida")
-        except Exception:
-            corrupt_backup = f"{JSON_DB_PATH}.corrupt.{int(pytime.time())}.bak"
-            try:
-                os.replace(JSON_DB_PATH, corrupt_backup)
-            except OSError:
-                pass
-            data = default_db()
-            disk_payload = _sanitize_secrets_for_disk(data)
-            with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
-                json.dump(disk_payload, f, indent=2, ensure_ascii=False)
-            sync_sqlite(data)
-            return data
-
-    return _normalize_db_structure(data)
-
-
-def save_db(data: dict) -> None:
-    _normalize_db_structure(data)
-    disk_payload = _sanitize_secrets_for_disk(data)
-    with DB_IO_LOCK:
-        with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
-            json.dump(disk_payload, f, indent=2, ensure_ascii=False)
-        sync_sqlite(data)
-
-
-def record_github_sync_result(mode: str, ok: bool, detail: str) -> str:
-    stamp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-    with DB_IO_LOCK:
-        try:
-            with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
-                disk_data = json.load(f)
-        except Exception:
-            disk_data = {}
-        gh = disk_data.setdefault("github_sync", default_github_config())
-        gh["last_sync"] = stamp
-        gh["last_sync_mode"] = mode
-        gh["last_sync_status"] = ("OK — " if ok else "ERRORE — ") + detail
-        disk_clean = _sanitize_secrets_for_disk(disk_data)
-        try:
-            with open(JSON_DB_PATH, "w", encoding="utf-8") as f:
-                json.dump(disk_clean, f, indent=2, ensure_ascii=False)
-        except Exception:
-            pass
-
-    if "db" in st.session_state and isinstance(st.session_state.db, dict):
-        st.session_state.db.setdefault("github_sync", {}).update(
-            {
-                "last_sync": stamp,
-                "last_sync_mode": mode,
-                "last_sync_status": ("OK — " if ok else "ERRORE — ") + detail,
-            }
-        )
-    return stamp
-
-
-# -----------------------------------------------------------------------------
-# THREAD IN BACKGROUND OGNI 2 MINUTI (120 SECONDI)
-# -----------------------------------------------------------------------------
-@st.cache_resource
-def _start_background_github_sync_worker() -> dict:
-    state = {
-        "started_at": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
-    }
-
-    def _worker_loop():
-        while True:
-            pytime.sleep(GITHUB_SYNC_INTERVAL_SEC)
-            try:
-                with DB_IO_LOCK:
-                    if not os.path.exists(JSON_DB_PATH):
-                        continue
-                    with open(JSON_DB_PATH, "r", encoding="utf-8") as f:
-                        current_data = json.load(f)
-                gh_cfg = current_data.get("github_sync") or {}
-                if gh_cfg.get("enabled") and gh_cfg.get("auto_sync_enabled", True):
-                    ok, info = push_json_to_github(gh_cfg, mode="automatica (2 min)")
-                    record_github_sync_result("automatica (2 min)", ok, info)
-            except Exception:
-                continue
-
-    t = threading.Thread(target=_worker_loop, name="vice-family-gh-sync-2m", daemon=True)
-    t.start()
-    return state
-
-
-_start_background_github_sync_worker()
-
-
-# -----------------------------------------------------------------------------
-# GEOCODIFICA LUOGO (GRATUITA CON NOMINATIM, NESSUNA API KEY RICHIESTA)
-# -----------------------------------------------------------------------------
-@st.cache_data(show_spinner=False, ttl=3600)
-def geocode_address(address: str):
-    if not address or not address.strip():
+# ==============================================================================
+# GEOCODIFICA & MAPPA NEURALE MEETING ONLINE
+# ==============================================================================
+@st.cache_data(ttl=86400, show_spinner=False)
+def geocode_address(address: str) -> tuple[float | None, float | None]:
+    clean = (address or "").strip()
+    if not clean:
         return None, None
-    try:
-        geolocator = Nominatim(user_agent=f"vice_family_agenda_{uuid.uuid4().hex[:8]}")
-        loc = geolocator.geocode(address.strip(), timeout=8)
-        if loc:
-            return float(loc.latitude), float(loc.longitude)
-    except (GeocoderTimedOut, GeocoderServiceError, Exception):
-        pass
+    geolocator = Nominatim(user_agent="vice_family_hud_app_v65", timeout=8)
+    for query in (clean, f"{clean}, Italy"):
+        try:
+            loc = geolocator.geocode(query)
+            if loc:
+                return float(loc.latitude), float(loc.longitude)
+        except (GeocoderTimedOut, GeocoderServiceError, Exception):
+            continue
     return None, None
-
-
-# -----------------------------------------------------------------------------
-# MAPPA NEURALE RIEPILOGO MEETING ONLINE (STILE GTA VI / VICE CITY)
-# -----------------------------------------------------------------------------
-def render_meeting_link_html(meeting_link: str, is_completed: bool, secondary_color: str) -> str:
-    clean_link = str(meeting_link or "").strip()
-    if not clean_link:
-        return ""
-    safe_link = html.escape(clean_link)
-    if is_completed:
-        return (
-            f' &nbsp;|&nbsp; <span style="color:#9ca3af; font-weight:600; '
-            f'text-decoration:none; cursor:not-allowed;">'
-            f'🔗 Link disattivato ({safe_link})</span>'
-        )
-    return (
-        f' &nbsp;|&nbsp; 🔗 <a href="{safe_link}" target="_blank" rel="noopener noreferrer" '
-        f'style="color:{html.escape(secondary_color)}; font-weight:700;">Apri chiamata</a>'
-    )
 
 
 def render_neural_map_box(
     online_items: list[dict],
     members_list: list[dict],
-    ui_style: dict | None = None,
+    ui_style: dict,
     height: int = 450,
 ) -> None:
-    """Mostra il grafo neurale dei soli meeting online non completati e i membri assegnati."""
-    active_online = [ap for ap in online_items if not bool(ap.get("completed"))]
-
-    st_cfg = get_family_ui_style(
-        ui_style if isinstance(ui_style, dict) and "primary_color" in ui_style else {"ui_style": ui_style or {}}
-    )
+    st_cfg = get_family_ui_style(ui_style)
     c_prim = st_cfg["primary_color"]
     c_sec = st_cfg["secondary_color"]
     c_acc = st_cfg["accent_color"]
-    glow = st_cfg["glow_intensity"]
-    rad = st_cfg["card_radius"]
+    rad = int(st_cfg["card_radius"])
 
-    glow_px_outer = round(22 * glow)
-    glow_px_inner = round(16 * glow)
-    glow_op_outer = min(0.85, 0.32 * glow)
-    glow_op_inner = min(0.75, 0.16 * glow)
+    member_colors = {m["name"]: m.get("color", c_sec) for m in members_list}
+    nodes_html = ""
+    summary_rows_html = ""
 
-    member_color_map = {m.get("name"): m.get("color", c_sec) for m in members_list}
-
-    svg_w = 520
-    svg_h = 330
-    hub_x, hub_y = 95, svg_h / 2.0
-
-    count = len(active_online)
-    meeting_nodes = []
-    for idx, ap in enumerate(active_online):
-        if count == 1:
-            ny = svg_h / 2.0
-        else:
-            margin_y = 46.0
-            usable_h = svg_h - 2 * margin_y
-            ny = margin_y + (usable_h * idx / (count - 1))
-        nx = 295.0
-        cat_color = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": c_prim})["color"]
-        meeting_nodes.append({
-            "ap": ap,
-            "x": nx,
-            "y": ny,
-            "color": cat_color,
-        })
-
-    assigned_members_ordered = []
-    for m in meeting_nodes:
-        for person in m["ap"].get("assigned_to", []):
-            if person not in assigned_members_ordered:
-                assigned_members_ordered.append(person)
-
-    member_nodes = []
-    m_count = len(assigned_members_ordered)
-    for m_idx, person in enumerate(assigned_members_ordered):
-        if m_count == 1:
-            my = svg_h / 2.0
-        else:
-            m_margin = 42.0
-            m_usable = svg_h - 2 * m_margin
-            my = m_margin + (m_usable * m_idx / (m_count - 1))
-        mx = 458.0
-        member_nodes.append({
-            "name": person,
-            "x": mx,
-            "y": my,
-            "color": member_color_map.get(person, c_acc),
-        })
-
-    member_pos_map = {mn["name"]: (mn["x"], mn["y"], mn["color"]) for mn in member_nodes}
-
-    edges_svg = [
-        f"""
-        <defs>
-            <linearGradient id="viceBeamGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="{c_prim}" />
-                <stop offset="55%" stop-color="{c_acc}" />
-                <stop offset="100%" stop-color="{c_sec}" />
-            </linearGradient>
-        </defs>
+    if not online_items:
+        nodes_html = f"""
+        <div style="text-align:center; color:#a99bc9; padding:24px 12px; font-size:0.88rem;">
+            Nessun meeting online attivo con i filtri correnti.<br>
+            Imposta <b>Meeting Online</b> su una missione per collegarla all'<b>ONLINE HUB</b>.
+        </div>
         """
-    ]
-    for mn in meeting_nodes:
-        c1x = (hub_x + mn["x"]) / 2.0
-        path_d = f"M {hub_x:.1f} {hub_y:.1f} C {c1x:.1f} {hub_y:.1f}, {c1x:.1f} {mn['y']:.1f}, {mn['x']:.1f} {mn['y']:.1f}"
-        edges_svg.append(
-            f'<path d="{path_d}" fill="none" stroke="url(#viceBeamGrad)" stroke-width="2.6" stroke-opacity="0.88" />'
-        )
-        for person in mn["ap"].get("assigned_to", []):
-            if person in member_pos_map:
-                px, py, pcol = member_pos_map[person]
-                c2x = (mn["x"] + px) / 2.0
-                p2_d = f"M {mn['x']:.1f} {mn['y']:.1f} C {c2x:.1f} {mn['y']:.1f}, {c2x:.1f} {py:.1f}, {px:.1f} {py:.1f}"
-                edges_svg.append(
-                    f'<path d="{p2_d}" fill="none" stroke="{pcol}" stroke-width="1.8" stroke-dasharray="5,3" stroke-opacity="0.82" />'
+    else:
+        for idx, item in enumerate(online_items):
+            title_esc = html.escape(str(item.get("title", "Call Online")))
+            date_str = html.escape(str(item.get("date", "")))
+            time_str = f"{html.escape(str(item.get('start_time', '')))} - {html.escape(str(item.get('end_time', '')))}"
+            assigned = item.get("assigned_to", [])
+            link_url = str(item.get("meeting_link") or "").strip()
+            node_col = c_sec if idx % 2 == 0 else c_prim
+
+            chips_html = ""
+            for person in assigned:
+                p_col = member_colors.get(person, c_acc)
+                chips_html += (
+                    f'<span style="display:inline-block; margin:2px 4px 2px 0; padding:2px 8px; '
+                    f'border-radius:999px; font-size:0.72rem; font-weight:700; color:#090514; '
+                    f'background:{p_col};">{html.escape(person)}</span>'
                 )
 
-    nodes_svg = [
-        f'<g>'
-        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="36" fill="none" stroke="{c_prim}" stroke-width="1.4" stroke-dasharray="4,3" stroke-opacity="0.7" />'
-        f'<circle cx="{hub_x:.1f}" cy="{hub_y:.1f}" r="31" fill="#18082e" stroke="{c_sec}" stroke-width="3" />'
-        f'<text x="{hub_x:.1f}" y="{hub_y - 3:.1f}" text-anchor="middle" fill="{c_prim}" font-size="9.5" font-weight="bold">VICE HUB</text>'
-        f'<text x="{hub_x:.1f}" y="{hub_y + 10:.1f}" text-anchor="middle" fill="{c_sec}" font-size="11" font-weight="bold">CALL ({count})</text>'
-        f'</g>'
-    ]
+            link_btn = ""
+            if link_url.startswith(("http://", "https://")):
+                link_btn = (
+                    f'<a href="{html.escape(link_url)}" target="_blank" '
+                    f'style="color:{c_acc}; font-size:0.76rem; font-weight:700; text-decoration:none;">🔗 Apri Call ↗</a>'
+                )
 
-    for mn in meeting_nodes:
-        ap = mn["ap"]
-        short_title = html.escape(str(ap.get("title", "Meeting"))[:18])
-        time_tag = html.escape(f"{ap.get('date', '')[5:]} {ap.get('start_time', '')}")
-        nodes_svg.append(
-            f'<g>'
-            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="18" fill="#140726" stroke="{mn["color"]}" stroke-width="2.8" />'
-            f'<circle cx="{mn["x"]:.1f}" cy="{mn["y"]:.1f}" r="6" fill="{c_acc}" />'
-            f'<text x="{mn["x"]:.1f}" y="{mn["y"] - 23:.1f}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="bold">{short_title}</text>'
-            f'<text x="{mn["x"]:.1f}" y="{mn["y"] + 31:.1f}" text-anchor="middle" fill="{c_acc}" font-size="9">{time_tag}</text>'
-            f'</g>'
-        )
-
-    for mem in member_nodes:
-        p_esc = html.escape(mem["name"][:12])
-        nodes_svg.append(
-            f'<g>'
-            f'<circle cx="{mem["x"]:.1f}" cy="{mem["y"]:.1f}" r="14" fill="#18092e" stroke="{mem["color"]}" stroke-width="2.2" />'
-            f'<text x="{mem["x"]:.1f}" y="{mem["y"] + 26:.1f}" text-anchor="middle" fill="{mem["color"]}" font-size="9.5" font-weight="bold">{p_esc}</text>'
-            f'</g>'
-        )
-
-    summary_cards_html = []
-    if not active_online:
-        summary_cards_html.append(
-            '<div style="color:#d6ccf5; font-size:0.84rem; padding:10px; text-align:center;">'
-            'Nessun meeting online attivo con i filtri attivi.'
-            '</div>'
-        )
-    else:
-        for ap in active_online:
-            try:
-                d_it = datetime.strptime(ap.get("date", ""), "%Y-%m-%d").strftime("%d/%m/%Y")
-            except Exception:
-                d_it = ap.get("date", "")
-            t_esc = html.escape(ap.get("title", ""))
-            cat_esc = html.escape(ap.get("category", "Famiglia"))
-            cat_col = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": c_prim})["color"]
-            lnk = str(ap.get("meeting_link") or "").strip()
-            lnk_html = (
-                f'<a href="{html.escape(lnk)}" target="_blank" style="color:{c_sec}; text-decoration:none; font-weight:800;">🔗 ENTRA CALL</a>'
-                if lnk
-                else f'<span style="color:{c_acc};">Senza link</span>'
-            )
-            who_esc = html.escape(", ".join(ap.get("assigned_to", [])))
-            summary_cards_html.append(
-                f'<div style="background:linear-gradient(90deg, {_hex_to_rgba(c_prim, 0.12)}, {_hex_to_rgba(c_sec, 0.10)}); '
-                f'border-left:3px solid {cat_col}; border-top:1px solid {_hex_to_rgba(c_prim, 0.30)}; '
-                f'border-right:1px solid {_hex_to_rgba(c_sec, 0.25)}; border-bottom:1px solid {_hex_to_rgba(c_acc, 0.25)}; '
-                f'border-radius:{max(4, rad - 3)}px; padding:7px 10px; margin-bottom:6px; font-size:0.82rem;">'
-                f'<div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">'
-                f'<b style="color:#fff;">🌐 {t_esc} <span style="color:{cat_col}; font-size:0.72rem;">[{cat_esc}]</span></b>'
-                f'{lnk_html}'
-                f'</div>'
-                f'<div style="color:#e6dcff; font-size:0.76rem; margin-top:2px;">'
-                f'{d_it} · <span style="color:{c_acc};">{html.escape(ap.get("start_time", ""))}-{html.escape(ap.get("end_time", ""))}</span> · 👥 {who_esc}'
-                f'</div>'
-                f'</div>'
-            )
-
-    full_html = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-    <meta charset="utf-8">
-    <style>
-        html, body {{
-            margin: 0;
-            padding: 0;
-            background: #090414;
-            color: #f8f7ff;
-            font-family: 'Segoe UI', Arial, sans-serif;
-            height: 100%;
-            box-sizing: border-box;
-        }}
-        .neural-panel {{
-            height: 100%;
-            background: radial-gradient(circle at 15% 20%, {_hex_to_rgba(c_prim, 0.24)}, transparent 46%),
-                        radial-gradient(circle at 88% 22%, {_hex_to_rgba(c_sec, 0.20)}, transparent 44%),
-                        radial-gradient(circle at 55% 92%, {_hex_to_rgba(c_acc, 0.18)}, transparent 50%),
-                        linear-gradient(155deg, #0b0518 0%, #16092e 55%, #090414 100%);
-            border: 2px solid {c_prim};
-            box-shadow: 0 0 {glow_px_outer}px {_hex_to_rgba(c_prim, glow_op_outer)}, inset 0 0 {glow_px_inner}px {_hex_to_rgba(c_sec, glow_op_inner)};
-            border-radius: {rad}px;
-            padding: 10px 12px;
-            box-sizing: border-box;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            overflow-y: auto;
-        }}
-        .neural-header {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1px solid {_hex_to_rgba(c_prim, 0.38)};
-            padding-bottom: 6px;
-            margin-bottom: 6px;
-        }}
-        .neural-title {{
-            font-size: 0.85rem;
-            font-weight: 800;
-            letter-spacing: 1.1px;
-            text-transform: uppercase;
-            background: linear-gradient(90deg, {c_prim}, {c_acc}, {c_sec});
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-        }}
-        .neural-badge {{
-            background: {_hex_to_rgba(c_sec, 0.16)};
-            border: 1px solid {c_sec};
-            color: {c_sec};
-            border-radius: 999px;
-            padding: 2px 8px;
-            font-size: 0.72rem;
-            font-weight: 800;
-        }}
-        svg.neural-svg {{
-            width: 100%;
-            height: 215px;
-            display: block;
-            background: radial-gradient(circle at 50% 50%, {_hex_to_rgba(c_prim, 0.08)}, rgba(7, 3, 16, 0.88));
-            border-radius: {max(4, rad - 4)}px;
-            border: 1px solid {_hex_to_rgba(c_sec, 0.28)};
-        }}
-        .neural-list {{
-            margin-top: 8px;
-            max-height: 165px;
-            overflow-y: auto;
-        }}
-    </style>
-    </head>
-    <body>
-        <div class="neural-panel">
-            <div>
-                <div class="neural-header">
-                    <span class="neural-title">🧠 VICE LINK // Mappa Neurale Online</span>
-                    <span class="neural-badge">{count} CALL ATTIVE</span>
+            nodes_html += f"""
+            <div style="position:relative; margin:10px 0; padding:10px 12px; border-radius:10px;
+                        background:rgba(20, 10, 44, 0.92); border:1px solid {node_col};
+                        box-shadow:0 0 10px {_hex_to_rgba(node_col, 0.28)};">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                    <span style="font-weight:800; font-size:0.88rem; color:#ffffff;">● {title_esc}</span>
+                    {link_btn}
                 </div>
-                <svg class="neural-svg" viewBox="0 0 {svg_w} {svg_h}" preserveAspectRatio="xMidYMid meet">
-                    {''.join(edges_svg)}
-                    {''.join(nodes_svg)}
-                </svg>
+                <div style="font-size:0.76rem; color:#d6ccf5; margin-top:3px;">📅 {date_str} &nbsp;|&nbsp; ⏰ {time_str}</div>
+                <div style="margin-top:5px;">{chips_html}</div>
             </div>
-            <div class="neural-list">
-                {''.join(summary_cards_html)}
+            """
+
+            summary_rows_html += (
+                f"<li><b>{title_esc}</b> ({date_str}, {time_str}) — "
+                f"{html.escape(', '.join(assigned) if assigned else 'Tutti')}</li>"
+            )
+
+    html_block = f"""
+    <div style="height:{height}px; overflow-y:auto; background:linear-gradient(160deg, rgba(19,9,41,0.96), rgba(9,5,20,0.98));
+                border:2px solid {c_sec}; border-radius:{rad}px; padding:14px; color:#f8f5ff;
+                box-shadow:0 0 18px {_hex_to_rgba(c_sec, 0.25)}; font-family:Arial, sans-serif;">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(255,255,255,0.12); padding-bottom:8px;">
+            <div>
+                <div style="font-size:0.7rem; letter-spacing:1.5px; color:{c_prim}; font-weight:800;">SYNAPSE // VIRTUAL CALLS</div>
+                <div style="font-size:1rem; font-weight:800; color:{c_sec};">🧠 ONLINE HUB ({len(online_items)})</div>
             </div>
+            <svg width="46" height="28" viewBox="0 0 46 28">
+                <line x1="8" y1="14" x2="24" y2="6" stroke="{c_sec}" stroke-width="2"/>
+                <line x1="8" y1="14" x2="24" y2="22" stroke="{c_prim}" stroke-width="2"/>
+                <line x1="24" y1="6" x2="40" y2="14" stroke="{c_acc}" stroke-width="2"/>
+                <circle cx="8" cy="14" r="4" fill="{c_prim}"/>
+                <circle cx="24" cy="6" r="3.5" fill="{c_sec}"/>
+                <circle cx="24" cy="22" r="3.5" fill="{c_acc}"/>
+                <circle cx="40" cy="14" r="4" fill="{c_sec}"/>
+            </svg>
         </div>
-    </body>
-    </html>
+        {nodes_html}
+        {f'<div style="margin-top:10px; font-size:0.76rem; color:#cbbef0;"><b>Riepilogo rapido:</b><ul style="margin:4px 0 0 16px; padding:0;">{summary_rows_html}</ul></div>' if summary_rows_html else ''}
+    </div>
     """
-    components.html(full_html, height=height, scrolling=False)
+    components.html(html_block, height=height, scrolling=False)
 
 
-# -----------------------------------------------------------------------------
-# GESTIONE LINK MEETING ONLINE VIA CSV
-# -----------------------------------------------------------------------------
-def generate_meeting_links_csv_template_bytes() -> bytes:
-    buf = io.StringIO()
-    writer = csv.writer(buf, delimiter=";")
-    writer.writerow(["label", "url"])
-    writer.writerow(["Google Meet Scuola", "https://meet.google.com/abc-defg-hij"])
-    writer.writerow(["Teams Riunione Lavoro", "https://teams.microsoft.com/l/meetup-join/esempio"])
-    writer.writerow(["Zoom Lezione Lingua", "https://zoom.us/j/9876543210"])
-    return buf.getvalue().encode("utf-8-sig")
-
-
-def import_meeting_links_from_csv(uploaded_file, family_obj: dict) -> tuple[int, list[str]]:
-    raw_bytes = uploaded_file.getvalue()
-    text = None
-    for enc in ("utf-8-sig", "utf-8", "latin-1"):
-        try:
-            text = raw_bytes.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if text is None:
-        return 0, ["Impossibile decodificare il file CSV (usa codifica UTF-8)."]
-
-    sample = text[:2048]
-    delimiter = ";" if sample.count(";") >= sample.count(",") else ","
-    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
-
-    if not reader.fieldnames:
-        return 0, ["Il file CSV è vuoto o privo di intestazioni."]
-
-    norm_headers = {h.strip().lower(): h for h in reader.fieldnames if h}
-    url_key = norm_headers.get("url") or norm_headers.get("link") or norm_headers.get("meeting_link")
-    label_key = norm_headers.get("label") or norm_headers.get("nome") or norm_headers.get("name") or norm_headers.get("titolo")
-
-    if not url_key:
-        return 0, ["Colonna obbligatoria mancante: usa 'url' oppure 'link' nel CSV."]
-
-    existing_links = family_obj.setdefault("meeting_links", [])
-    existing_urls = {str(x.get("url", "")).strip().lower() for x in existing_links}
-
-    added = 0
-    errors = []
-    for row_idx, row in enumerate(reader, start=2):
-        raw_url = str(row.get(url_key, "") or "").strip()
-        raw_label = str(row.get(label_key, "") or "").strip() if label_key else ""
-        if not raw_url and not raw_label:
-            continue
-        if not raw_url:
-            errors.append(f"Riga {row_idx}: link mancante.")
-            continue
-        if not (raw_url.startswith("http://") or raw_url.startswith("https://")):
-            errors.append(f"Riga {row_idx} ('{raw_url}'): il link deve iniziare con http:// o https://.")
-            continue
-        if raw_url.lower() in existing_urls:
-            continue
-
-        existing_links.append(
-            {
-                "label": raw_label or raw_url,
-                "url": raw_url,
-            }
-        )
-        existing_urls.add(raw_url.lower())
-        added += 1
-
-    return added, errors
-
-
-# -----------------------------------------------------------------------------
-# ESPORTAZIONE EXCEL / PDF & IMPORTAZIONE TEMPLATE CSV EVENTI
-# -----------------------------------------------------------------------------
+# ==============================================================================
+# EXPORT EXCEL / PDF & IMPORT CSV EVENTI / LINK MEETING
+# ==============================================================================
 def _appointments_to_export_rows(appointments_list: list) -> list[dict]:
     rows = []
     for ap in appointments_list:
@@ -1266,9 +796,7 @@ def build_events_excel_bytes(appointments_list: list, family_name: str) -> bytes
                     c.fill = zebra_fill
 
         for col_idx, col_name in enumerate(df.columns, start=1):
-            max_len = max(
-                [len(str(col_name))] + [len(str(val)) for val in df[col_name].tolist()]
-            )
+            max_len = max([len(str(col_name))] + [len(str(val)) for val in df[col_name].tolist()])
             ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 4, 12), 42)
 
         ws.freeze_panes = "A4"
@@ -1277,10 +805,16 @@ def build_events_excel_bytes(appointments_list: list, family_name: str) -> bytes
 
 
 def _pdf_safe_text(val: str) -> str:
-    """Converte caratteri non Latin-1 (es. emoji o virgolette tipografiche) per FPDF standard."""
     if val is None:
         return ""
-    s = str(val).replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"').replace("—", "-")
+    s = (
+        str(val)
+        .replace("’", "'")
+        .replace("‘", "'")
+        .replace("“", '"')
+        .replace("”", '"')
+        .replace("—", "-")
+    )
     return s.encode("latin-1", "replace").decode("latin-1")
 
 
@@ -1290,146 +824,82 @@ def build_events_pdf_bytes(appointments_list: list, family_name: str, active_use
     pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
 
-    pdf.set_fill_color(24, 14, 48)
-    pdf.rect(10, 10, 277, 18, style="F")
-    pdf.set_xy(14, 13)
-    pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 14)
-    pdf.cell(0, 6, _pdf_safe_text(f"VICE FAMILY // Lista Eventi & Missioni - {family_name}"), ln=True)
-    pdf.set_x(14)
+    pdf.cell(0, 8, _pdf_safe_text(f"VICE FAMILY - Registro Eventi ({family_name})"), ln=True)
     pdf.set_font("Helvetica", "", 9)
-    pdf.set_text_color(190, 235, 255)
     pdf.cell(
         0,
-        5,
+        6,
         _pdf_safe_text(
-            f"Filtro utente: {active_user} | Esportato il: {datetime.now().strftime('%d/%m/%Y %H:%M')} | Totale: {len(rows)}"
+            f"Utente filtro: {active_user} | Generato il {datetime.now().strftime('%d/%m/%Y %H:%M')} | Eventi: {len(rows)}"
         ),
         ln=True,
     )
-    pdf.ln(6)
+    pdf.ln(3)
 
-    headers = ["Data", "Orario", "Categoria", "Titolo", "Luogo / Link", "Assegnati", "Promemoria", "Stato"]
-    widths = [24, 24, 34, 52, 54, 38, 31, 20]
+    col_widths = [20, 18, 18, 24, 56, 52, 36, 28, 23]
+    headers = ["Data", "Inizio", "Fine", "Categoria", "Titolo", "Luogo", "Assegnati", "Promemoria", "Stato"]
 
-    def _draw_table_header():
-        pdf.set_fill_color(45, 25, 82)
-        pdf.set_text_color(255, 255, 255)
-        pdf.set_font("Helvetica", "B", 8.5)
-        for h, w in zip(headers, widths):
-            pdf.cell(w, 7, _pdf_safe_text(h), border=1, align="C", fill=True)
-        pdf.ln()
+    pdf.set_fill_color(36, 20, 69)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 8)
+    for w, h in zip(col_widths, headers):
+        pdf.cell(w, 7, _pdf_safe_text(h), border=1, fill=True, align="C")
+    pdf.ln()
 
-    _draw_table_header()
-
+    pdf.set_text_color(20, 20, 20)
     pdf.set_font("Helvetica", "", 8)
-    for idx, r in enumerate(rows):
-        if pdf.get_y() > 182:
-            pdf.add_page()
-            _draw_table_header()
-            pdf.set_font("Helvetica", "", 8)
-
-        fill = idx % 2 == 1
-        if fill:
-            pdf.set_fill_color(245, 243, 250)
-        else:
-            pdf.set_fill_color(255, 255, 255)
-        pdf.set_text_color(25, 25, 35)
-
-        place_or_link = r["Link Chiamata"] if r["Modalità"] == "Online" and r["Link Chiamata"] else r["Luogo"]
+    for r in rows:
         vals = [
             r["Data"],
-            f"{r['Inizio']}-{r['Fine']}",
-            r["Categoria"][:20],
-            r["Titolo"][:32],
-            place_or_link[:34],
-            r["Assegnati"][:22],
-            r["Promemoria"][:18],
+            r["Inizio"],
+            r["Fine"],
+            r["Categoria"],
+            r["Titolo"],
+            r["Luogo"],
+            r["Assegnati"],
+            r["Promemoria"],
             r["Stato"],
         ]
-        for v, w in zip(vals, widths):
-            pdf.cell(w, 6.5, _pdf_safe_text(v), border=1, align="L", fill=fill)
+        for w, val in zip(col_widths, vals):
+            pdf.cell(w, 6.5, _pdf_safe_text(val)[:32], border=1)
         pdf.ln()
 
-        extra_parts = []
-        if r["Modalità"] == "Online" and r["Link Chiamata"]:
-            extra_parts.append(f"Link: {r['Link Chiamata']}")
-        if r["Note"]:
-            extra_parts.append(f"Note: {r['Note']}")
-        if extra_parts:
-            pdf.set_text_color(95, 95, 110)
-            pdf.set_font("Helvetica", "I", 7.5)
-            pdf.cell(sum(widths), 5.5, _pdf_safe_text(" | ".join(extra_parts)[:165]), border=1, fill=fill)
-            pdf.ln()
-            pdf.set_font("Helvetica", "", 8)
-
-    raw_pdf = pdf.output(dest="S")
-    if isinstance(raw_pdf, str):
-        return raw_pdf.encode("latin-1")
-    return bytes(raw_pdf)
+    raw_out = pdf.output()
+    if isinstance(raw_out, (bytes, bytearray)):
+        return bytes(raw_out)
+    return str(raw_out).encode("latin-1", "replace")
 
 
-def generate_csv_template_bytes(member_names: list[str]) -> bytes:
-    sample_members = ";".join(member_names[:2]) if member_names else "Mirko;Elena"
-    sample_date = str(date.today() + timedelta(days=2))
-    buf = io.StringIO()
-    writer = csv.writer(buf, delimiter=";")
-    writer.writerow(CSV_TEMPLATE_COLUMNS)
-    writer.writerow(
-        [
-            "Allenamento Calcio",
-            "Scuola / Sport",
-            sample_date,
-            "17:30",
-            "19:00",
-            "Campo Sportivo Via Roma, Brescia",
-            "1 ora prima",
-            sample_members,
-            "Portare borsone e borraccia",
-            "NO",
-            "NO",
-            "",
-        ]
+def generate_csv_template_bytes() -> bytes:
+    sample_csv = (
+        "title,category,date,start_time,end_time,location,is_online,meeting_link,reminder,assigned_to,notes,completed\n"
+        "Visita pediatra,Salute,2026-12-20,10:00,11:00,\"Via Roma 12, Brescia\",false,,1 ora prima,\"Mirko;Elena\",Portare libretto sanitario,false\n"
+        "Call organizzazione vacanze,Online,22/12/2026,18:30,19:30,,true,https://meet.google.com/new,30 minuti prima,Mirko,Controllare prenotazioni,false\n"
     )
-    writer.writerow(
-        [
-            "Call Pediatra Online",
-            "Salute",
-            sample_date,
-            "10:00",
-            "10:30",
-            "Meeting Online",
-            "30 minuti prima",
-            sample_members,
-            "Collegarsi 5 minuti prima",
-            "NO",
-            "SI",
-            "https://meet.google.com/abc-defg-hij",
-        ]
-    )
-    return buf.getvalue().encode("utf-8-sig")
+    return sample_csv.encode("utf-8-sig")
 
 
 def _parse_flexible_date(raw_date: str) -> str:
-    txt = (raw_date or "").strip()
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+    s = (raw_date or "").strip()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
         try:
-            return datetime.strptime(txt, fmt).strftime("%Y-%m-%d")
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
         except ValueError:
             continue
-    raise ValueError(f"Formato data non valido: '{txt}' (usa YYYY-MM-DD oppure DD/MM/YYYY)")
+    raise ValueError(f"Data non valida '{s}' (usa YYYY-MM-DD o DD/MM/YYYY)")
 
 
 def _parse_flexible_time(raw_time: str, fallback: str) -> str:
-    txt = (raw_time or "").strip()
-    if not txt:
+    s = (raw_time or "").strip()
+    if not s:
         return fallback
-    for fmt in ("%H:%M", "%H:%M:%S", "%H.%M"):
+    for fmt in ("%H:%M", "%H.%M", "%H:%M:%S"):
         try:
-            return datetime.strptime(txt, fmt).strftime("%H:%M")
+            return datetime.strptime(s, fmt).strftime("%H:%M")
         except ValueError:
             continue
-    raise ValueError(f"Formato orario non valido: '{txt}' (usa HH:MM)")
+    raise ValueError(f"Orario non valido '{s}' (usa HH:MM)")
 
 
 def import_events_from_csv(
@@ -1459,9 +929,7 @@ def import_events_from_csv(
     normalized_headers = {h.strip().lower(): h for h in reader.fieldnames if h}
     required_cols = {"title", "date"}
     if not required_cols.issubset(set(normalized_headers.keys())):
-        return 0, [
-            f"Colonne obbligatorie mancanti nel CSV: {sorted(required_cols)}. Scarica e usa il template CSV."
-        ]
+        return 0, [f"Colonne obbligatorie mancanti nel CSV: {sorted(required_cols)}."]
 
     imported_count = 0
     errors = []
@@ -1522,7 +990,7 @@ def import_events_from_csv(
         comp_raw = _col("completed").lower()
         completed = comp_raw in ("1", "true", "si", "sì", "yes", "completata")
 
-        family_obj["appointments"].append(
+        family_obj.setdefault("appointments", []).append(
             {
                 "id": f"MIS-{uuid.uuid4().hex[:6].upper()}",
                 "title": title,
@@ -1548,291 +1016,251 @@ def import_events_from_csv(
     return imported_count, errors
 
 
-# -----------------------------------------------------------------------------
-# CSS DINAMICO STILE GTA VI / VICE CITY HUD + CALENDARIO + GIORNO SELEZIONATO
-# -----------------------------------------------------------------------------
-def inject_gta_vi_css(ui_style: dict | None = None) -> None:
-    st_cfg = get_family_ui_style(ui_style)
-    c_prim = st_cfg["primary_color"]
-    c_sec = st_cfg["secondary_color"]
-    c_acc = st_cfg["accent_color"]
-    glow = st_cfg["glow_intensity"]
-    rad = st_cfg["card_radius"]
+def generate_meeting_links_csv_template_bytes() -> bytes:
+    return "label,url\nGoogle Meet Famiglia,https://meet.google.com/new\n".encode("utf-8-sig")
 
-    hero_shadow_out = round(28 * glow)
-    hero_shadow_in = round(20 * glow)
-    btn_shadow = round(16 * glow)
+
+def import_meeting_links_from_csv(uploaded_file, family_obj: dict) -> tuple[int, list[str]]:
+    raw_bytes = uploaded_file.getvalue()
+    text = None
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            text = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        return 0, ["Impossibile decodificare il file CSV."]
+
+    sample = text[:2048]
+    delimiter = ";" if sample.count(";") >= sample.count(",") else ","
+    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+    if not reader.fieldnames:
+        return 0, ["CSV vuoto o privo di intestazioni."]
+
+    norm_headers = {h.strip().lower(): h for h in reader.fieldnames if h}
+    url_key = norm_headers.get("url") or norm_headers.get("link") or norm_headers.get("meeting_link")
+    label_key = norm_headers.get("label") or norm_headers.get("nome") or norm_headers.get("name") or norm_headers.get("titolo")
+    if not url_key:
+        return 0, ["Colonna obbligatoria mancante: 'url' oppure 'link'."]
+
+    existing_links = family_obj.setdefault("meeting_links", [])
+    existing_urls = {str(x.get("url", "")).strip().lower() for x in existing_links}
+    added = 0
+    errors = []
+
+    for row_idx, row in enumerate(reader, start=2):
+        raw_url = str(row.get(url_key, "") or "").strip()
+        raw_label = str(row.get(label_key, "") or "").strip() if label_key else ""
+        if not raw_url and not raw_label:
+            continue
+        if not raw_url or not (raw_url.startswith("http://") or raw_url.startswith("https://")):
+            errors.append(f"Riga {row_idx}: URL non valido ('{raw_url}').")
+            continue
+        if raw_url.lower() in existing_urls:
+            continue
+        existing_links.append({"label": raw_label or raw_url, "url": raw_url})
+        existing_urls.add(raw_url.lower())
+        added += 1
+
+    return added, errors
+
+
+# ==============================================================================
+# COMPONENTI UI MISSIONI (CARD & MODIFICA)
+# ==============================================================================
+def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix: str = ""):
+    st_cfg = get_family_ui_style(family_obj)
+    cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": st_cfg["primary_color"], "badge": "M"})
+    accent = "#6b7280" if ap.get("completed") else cat_info["color"]
+
+    try:
+        date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
+    except Exception:
+        date_it = ap.get("date", "")
+
+    status_label = "COMPLETATA" if ap.get("completed") else ap.get("category", "MISSIONE").upper()
+    push_tag = (
+        f'<span class="hud-pill" style="border-color:#00ff9d; color:#00ff9d;">🔔 Pushover: {html.escape(str(ap["push_last_sent"]))}</span>'
+        if ap.get("push_last_sent")
+        else ""
+    )
+    tz_label = format_family_tz_label(family_obj)
+    is_online = bool(ap.get("is_online"))
+    meeting_link = str(ap.get("meeting_link") or "").strip()
+
+    if is_online:
+        loc_html = "🌐 <strong>Meeting Online</strong>"
+        if meeting_link:
+            loc_html += f' &nbsp;|&nbsp; 🔗 <a href="{html.escape(meeting_link)}" target="_blank" style="color:{st_cfg["secondary_color"]}; font-weight:700;">Apri chiamata</a>'
+    else:
+        loc_html = f'📍 <strong>{html.escape(str(ap.get("location") or ""))}</strong>'
+
+    assigned_str = ", ".join(ap.get("assigned_to", [])) or "Tutti"
+    notes_str = str(ap.get("notes") or "").strip()
 
     st.markdown(
         f"""
-        <style>
-        @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;800;900&family=Oswald:wght@600;700&display=swap');
-
-        :root {{
-            --vice-bg: #080510;
-            --vice-card: #120b24;
-            --vice-pink: {c_prim};
-            --vice-cyan: {c_sec};
-            --vice-gold: {c_acc};
-            --vice-text: #f8f7ff;
-        }}
-
-        .stApp {{
-            background:
-                radial-gradient(circle at 12% 15%, {_hex_to_rgba(c_prim, 0.24 * max(0.2, glow))}, transparent 38%),
-                radial-gradient(circle at 88% 18%, {_hex_to_rgba(c_sec, 0.20 * max(0.2, glow))}, transparent 40%),
-                radial-gradient(circle at 50% 95%, {_hex_to_rgba(c_acc, 0.18 * max(0.2, glow))}, transparent 45%),
-                linear-gradient(160deg, #07040e 0%, #110922 52%, #090613 100%);
-            color: var(--vice-text);
-            font-family: 'Montserrat', sans-serif;
-        }}
-
-        section[data-testid="stSidebar"] {{
-            background: linear-gradient(180deg, #0d071c 0%, #160c2e 100%);
-            border-right: 2px solid {_hex_to_rgba(c_prim, 0.58)};
-        }}
-
-        h1, h2, h3, .vice-title {{
-            font-family: 'Oswald', sans-serif !important;
-            text-transform: uppercase;
-            letter-spacing: 1.5px;
-        }}
-
-        .vice-hero {{
-            background: linear-gradient(135deg, {_hex_to_rgba(c_prim, 0.17)}, {_hex_to_rgba(c_sec, 0.11)});
-            border: 1px solid {_hex_to_rgba(c_prim, 0.68)};
-            box-shadow: 0 0 {hero_shadow_out}px {_hex_to_rgba(c_prim, min(0.85, 0.30 * glow))}, inset 0 0 {hero_shadow_in}px {_hex_to_rgba(c_sec, min(0.75, 0.12 * glow))};
-            border-radius: {rad + 2}px;
-            padding: 24px 28px;
-            margin-bottom: 18px;
-        }}
-
-        .vice-hero-title {{
-            font-family: 'Oswald', sans-serif;
-            font-size: 2.5rem;
-            font-weight: 700;
-            line-height: 1.05;
-            background: linear-gradient(90deg, {c_prim} 0%, {c_acc} 50%, {c_sec} 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            margin: 0;
-        }}
-
-        .vice-hero-sub {{
-            color: #d6ccf5;
-            font-size: 0.96rem;
-            margin-top: 6px;
-        }}
-
-        .vice-calendar-shell {{
-            background:
-                radial-gradient(circle at 10% 0%, {_hex_to_rgba(c_prim, 0.22 * max(0.2, glow))}, transparent 45%),
-                radial-gradient(circle at 90% 100%, {_hex_to_rgba(c_sec, 0.18 * max(0.2, glow))}, transparent 48%),
-                linear-gradient(165deg, rgba(14, 7, 30, 0.96), rgba(8, 4, 18, 0.98));
-            border: 1px solid {_hex_to_rgba(c_prim, 0.64)};
-            box-shadow: 0 0 {round(24 * glow)}px {_hex_to_rgba(c_prim, min(0.85, 0.26 * glow))}, inset 0 0 {round(16 * glow)}px {_hex_to_rgba(c_sec, min(0.7, 0.11 * glow))};
-            border-radius: {rad + 4}px;
-            padding: 16px 18px 10px 18px;
-            margin-bottom: 14px;
-        }}
-
-        .vice-day-hud {{
-            background: linear-gradient(125deg, {_hex_to_rgba(c_prim, 0.16)}, rgba(16, 9, 36, 0.94) 55%, {_hex_to_rgba(c_sec, 0.14)});
-            border-left: 5px solid {c_acc};
-            border-top: 1px solid {_hex_to_rgba(c_prim, 0.42)};
-            border-right: 1px solid {_hex_to_rgba(c_sec, 0.36)};
-            border-bottom: 1px solid {_hex_to_rgba(c_acc, 0.36)};
-            box-shadow: 0 0 {round(16 * glow)}px {_hex_to_rgba(c_acc, min(0.8, 0.20 * glow))};
-            border-radius: {max(6, rad)}px;
-            padding: 14px 18px;
-            margin-bottom: 12px;
-        }}
-
-        .fc {{
-            --fc-border-color: {_hex_to_rgba(c_sec, 0.16)};
-            --fc-today-bg-color: {_hex_to_rgba(c_prim, 0.14)};
-            --fc-page-bg-color: transparent;
-            --fc-neutral-bg-color: rgba(20, 11, 42, 0.65);
-            color: #f8f7ff;
-            font-family: 'Montserrat', sans-serif;
-        }}
-
-        .fc .fc-toolbar-title {{
-            font-family: 'Oswald', sans-serif !important;
-            font-size: 1.55rem !important;
-            letter-spacing: 1.5px;
-            text-transform: uppercase;
-            background: linear-gradient(90deg, {c_prim}, {c_acc}, {c_sec});
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-        }}
-
-        .fc .fc-button {{
-            background: rgba(22, 12, 46, 0.9) !important;
-            border: 1px solid {_hex_to_rgba(c_sec, 0.45)} !important;
-            color: #f8f7ff !important;
-            font-family: 'Oswald', sans-serif !important;
-            text-transform: uppercase;
-            letter-spacing: 0.9px;
-            border-radius: {max(4, rad - 5)}px !important;
-            box-shadow: 0 0 {round(8 * glow)}px {_hex_to_rgba(c_sec, min(0.6, 0.18 * glow))} !important;
-        }}
-
-        .fc .fc-button:hover,
-        .fc .fc-button-active {{
-            background: linear-gradient(90deg, {c_prim}, {c_acc}) !important;
-            border-color: transparent !important;
-            color: #ffffff !important;
-        }}
-
-        .fc .fc-col-header-cell {{
-            background: rgba(25, 13, 52, 0.72) !important;
-            border: none !important;
-            border-bottom: 1px solid {_hex_to_rgba(c_prim, 0.45)} !important;
-            padding: 6px 0 !important;
-        }}
-
-        .fc .fc-col-header-cell-cushion {{
-            font-family: 'Oswald', sans-serif;
-            font-size: 0.85rem;
-            letter-spacing: 1.2px;
-            text-transform: uppercase;
-            color: {c_sec};
-            text-decoration: none !important;
-        }}
-
-        .fc .fc-daygrid-day {{
-            border: 1px solid {_hex_to_rgba(c_sec, 0.11)} !important;
-            transition: background 0.15s ease;
-        }}
-
-        .fc .fc-daygrid-day:hover {{
-            background: {_hex_to_rgba(c_prim, 0.08)} !important;
-        }}
-
-        .fc .fc-daygrid-day-number {{
-            color: #cfc5ee;
-            font-weight: 700;
-            font-size: 0.84rem;
-            padding: 6px 8px !important;
-            text-decoration: none !important;
-        }}
-
-        .fc .fc-day-today .fc-daygrid-day-number {{
-            color: {c_acc} !important;
-            text-shadow: 0 0 {round(10 * glow)}px {_hex_to_rgba(c_acc, min(0.9, 0.65 * glow))};
-        }}
-
-        .fc .fc-event {{
-            white-space: normal !important;
-            overflow: visible !important;
-            height: auto !important;
-            line-height: 1.25 !important;
-            padding: 3px 7px !important;
-            margin: 2px 3px !important;
-            border-radius: {max(4, rad - 6)}px !important;
-            font-size: 0.76rem !important;
-            font-weight: 800 !important;
-            letter-spacing: 0.3px;
-            box-shadow: 0 0 {round(9 * glow)}px rgba(0, 0, 0, 0.55);
-            cursor: pointer;
-        }}
-
-        .fc .fc-event-title,
-        .fc .fc-event-time {{
-            white-space: normal !important;
-            overflow-wrap: anywhere !important;
-        }}
-
-        .mission-card {{
-            background: linear-gradient(145deg, rgba(19, 12, 38, 0.96), rgba(11, 7, 24, 0.98));
-            border-left: 5px solid {c_prim};
-            border-top: 1px solid {_hex_to_rgba(c_sec, 0.36)};
-            border-right: 1px solid {_hex_to_rgba(c_prim, 0.32)};
-            border-bottom: 1px solid {_hex_to_rgba(c_acc, 0.32)};
-            border-radius: {max(4, rad - 2)}px;
-            padding: 15px 18px;
-            margin-bottom: 12px;
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 {round(10 * glow)}px {_hex_to_rgba(c_prim, min(0.55, 0.14 * glow))};
-        }}
-
-        .mission-header {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 10px;
-            margin-bottom: 6px;
-        }}
-
-        .mission-title {{
-            font-family: 'Oswald', sans-serif;
-            font-size: 1.28rem;
-            color: #ffffff;
-            letter-spacing: 0.8px;
-            text-transform: uppercase;
-        }}
-
-        .mission-badge {{
-            padding: 3px 10px;
-            border-radius: 4px;
-            font-size: 0.74rem;
-            font-weight: 800;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-        }}
-
-        .hud-pill {{
-            display: inline-block;
-            background: {_hex_to_rgba(c_sec, 0.13)};
-            border: 1px solid {_hex_to_rgba(c_sec, 0.55)};
-            color: {c_sec};
-            padding: 2px 9px;
-            border-radius: 999px;
-            font-size: 0.78rem;
-            font-weight: 700;
-            margin-right: 6px;
-            margin-top: 4px;
-        }}
-
-        .reminder-alert {{
-            background: linear-gradient(90deg, {_hex_to_rgba(c_acc, 0.24)}, {_hex_to_rgba(c_prim, 0.24)});
-            border: 1px solid {c_acc};
-            border-radius: {max(4, rad - 2)}px;
-            padding: 12px 16px;
-            margin-bottom: 12px;
-            color: #fff6e5;
-        }}
-
-        .sync-box {{
-            background: rgba(15, 9, 31, 0.88);
-            border: 1px solid {_hex_to_rgba(c_sec, 0.45)};
-            border-radius: {max(4, rad - 2)}px;
-            padding: 12px 16px;
-            margin-top: 8px;
-        }}
-
-        div.stButton > button,
-        div.stDownloadButton > button {{
-            background: linear-gradient(90deg, {c_prim} 0%, {c_acc} 100%);
-            color: #ffffff;
-            font-family: 'Oswald', sans-serif;
-            font-size: 1rem;
-            letter-spacing: 1px;
-            text-transform: uppercase;
-            border: none;
-            border-radius: {max(4, rad - 4)}px;
-            padding: 0.5rem 1.15rem;
-            box-shadow: 0 0 {btn_shadow}px {_hex_to_rgba(c_prim, min(0.85, 0.45 * glow))};
-        }}
-        </style>
+        <div class="mission-card" style="border-left-color:{accent};">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                <span class="hud-pill" style="border-color:{accent}; color:{accent};">{html.escape(status_label)}</span>
+                <span style="font-size:0.76rem; color:#b8abd9;">🕒 {html.escape(tz_label)}</span>
+            </div>
+            <div style="font-size:1.15rem; font-weight:800; margin:6px 0 4px 0; color:#ffffff;">
+                {html.escape(str(ap.get("title", "")))}
+            </div>
+            <div style="font-size:0.88rem; color:#e6dcff; line-height:1.5;">
+                📅 <strong>{html.escape(date_it)}</strong> &nbsp;|&nbsp;
+                ⏰ <strong>{html.escape(str(ap.get("start_time", "")))} - {html.escape(str(ap.get("end_time", "")))}</strong><br>
+                {loc_html}<br>
+                👥 Assegnati: <strong>{html.escape(assigned_str)}</strong> &nbsp;|&nbsp;
+                🔔 Promemoria: <strong>{html.escape(str(ap.get("reminder", "Nessuno")))}</strong>
+            </div>
+            {push_tag}
+            {f'<div style="margin-top:8px; font-size:0.84rem; color:{st_cfg["accent_color"]};">📝 {html.escape(notes_str)}</div>' if notes_str else ''}
+        </div>
         """,
         unsafe_allow_html=True,
     )
 
+    c1, c2, c3, c4 = st.columns([1.2, 1.2, 1.2, 1.4])
+    ap_id = ap.get("id", "")
+    w_key = f"{key_prefix}_{ap_id}_{uuid.uuid4().hex[:4]}"
 
-# -----------------------------------------------------------------------------
-# STATO SESSIONE
-# -----------------------------------------------------------------------------
+    with c1:
+        btn_lbl = "↩️ Riattiva" if ap.get("completed") else "✅ Completa"
+        if st.button(btn_lbl, key=f"cmp_{w_key}", use_container_width=True):
+            ap["completed"] = not bool(ap.get("completed"))
+            save_db(db_ref)
+            st.rerun()
+
+    with c2:
+        if st.button("✏️ Modifica", key=f"edt_{w_key}", use_container_width=True):
+            st.session_state.editing_appointment_key = ap_id
+            st.rerun()
+
+    with c3:
+        if st.button("🔔 Invia Push", key=f"psh_{w_key}", use_container_width=True):
+            po_cfg = family_obj.get("pushover_config", {})
+            token, default_u = get_resolved_pushover_credentials(po_cfg)
+            members_map = {m["name"]: m for m in family_obj.get("members", [])}
+            targets = [
+                str((members_map.get(n) or {}).get("pushover_user_key") or "").strip()
+                for n in ap.get("assigned_to", [])
+                if str((members_map.get(n) or {}).get("pushover_user_key") or "").strip()
+            ]
+            if not targets and default_u:
+                targets = [default_u]
+            msg = f"{ap.get('title')} — {date_it} {ap.get('start_time')} ({ap.get('location')})"
+            ok_any = False
+            last_err = ""
+            for tk in targets:
+                ok_s, info_s = send_pushover_notification(
+                    message=msg,
+                    user_key=tk,
+                    title=f"VICE FAMILY // {ap.get('category', 'MISSIONE').upper()}",
+                    priority=int(po_cfg.get("priority", 0)),
+                    url=meeting_link if is_online else "",
+                    api_token=token,
+                )
+                if ok_s:
+                    ok_any = True
+                else:
+                    last_err = info_s
+            if ok_any:
+                ap["push_last_sent"] = family_now(family_obj).strftime("%d/%m/%Y %H:%M")
+                save_db(db_ref)
+                st.success("Notifica Pushover inviata!")
+                st.rerun()
+            else:
+                st.error(last_err or "Impossibile inviare notifica Pushover.")
+
+    with c4:
+        if st.button("🗑️ Elimina", key=f"del_{w_key}", use_container_width=True):
+            family_obj["appointments"] = [x for x in family_obj.get("appointments", []) if x.get("id") != ap_id]
+            if st.session_state.editing_appointment_key == ap_id:
+                st.session_state.editing_appointment_key = None
+            save_db(db_ref)
+            st.rerun()
+
+
+def render_edit_appointment_modal_inline(family_obj: dict, db_ref: dict, member_names: list[str]):
+    edit_id = st.session_state.get("editing_appointment_key")
+    if not edit_id:
+        return
+    target = next((x for x in family_obj.get("appointments", []) if x.get("id") == edit_id), None)
+    if not target:
+        st.session_state.editing_appointment_key = None
+        return
+
+    with st.expander(f"✏️ Modifica Missione: {target.get('title', '')}", expanded=True):
+        e_title = st.text_input("Titolo", value=target.get("title", ""), key="edit_ap_title")
+        e_cat = st.selectbox(
+            "Categoria",
+            options=list(CATEGORY_STYLES.keys()),
+            index=list(CATEGORY_STYLES.keys()).index(target.get("category", "Famiglia"))
+            if target.get("category", "Famiglia") in CATEGORY_STYLES
+            else 0,
+            key="edit_ap_cat",
+        )
+        try:
+            d_val = datetime.strptime(target.get("date", str(date.today())), "%Y-%m-%d").date()
+        except Exception:
+            d_val = date.today()
+        e_date = st.date_input("Data", value=d_val, key="edit_ap_date")
+        ec1, ec2 = st.columns(2)
+        e_start = ec1.text_input("Ora inizio (HH:MM)", value=target.get("start_time", "09:00"), key="edit_ap_start")
+        e_end = ec2.text_input("Ora fine (HH:MM)", value=target.get("end_time", "10:00"), key="edit_ap_end")
+        e_online = st.checkbox("Meeting Online", value=bool(target.get("is_online")), key="edit_ap_online")
+        e_loc = st.text_input("Luogo", value=target.get("location", ""), key="edit_ap_loc")
+        e_link = st.text_input("Link chiamata", value=target.get("meeting_link", ""), key="edit_ap_link")
+        e_rem = st.selectbox(
+            "Promemoria",
+            options=REMINDER_OPTIONS,
+            index=REMINDER_OPTIONS.index(target.get("reminder", "1 ora prima"))
+            if target.get("reminder", "1 ora prima") in REMINDER_OPTIONS
+            else 4,
+            key="edit_ap_rem",
+        )
+        e_assigned = st.multiselect(
+            "Assegnati",
+            options=member_names,
+            default=[m for m in target.get("assigned_to", []) if m in member_names] or member_names,
+            key="edit_ap_assigned",
+        )
+        e_notes = st.text_area("Note", value=target.get("notes", ""), key="edit_ap_notes")
+
+        b_save, b_cancel = st.columns(2)
+        if b_save.button("💾 Salva Modifiche", use_container_width=True, key="btn_save_edit_ap"):
+            target["title"] = e_title.strip() or target.get("title", "Missione")
+            target["category"] = e_cat
+            target["date"] = e_date.strftime("%Y-%m-%d")
+            target["start_time"] = e_start.strip() or "09:00"
+            target["end_time"] = e_end.strip() or "10:00"
+            target["is_online"] = bool(e_online)
+            target["meeting_link"] = e_link.strip()
+            target["location"] = "Meeting Online" if e_online else (e_loc.strip() or "Luogo non specificato")
+            if not e_online and e_loc.strip():
+                lat_n, lon_n = geocode_address(e_loc.strip())
+                if lat_n is not None and lon_n is not None:
+                    target["lat"] = lat_n
+                    target["lon"] = lon_n
+            target["reminder"] = e_rem
+            target["assigned_to"] = e_assigned or list(member_names)
+            target["notes"] = e_notes.strip()
+            save_db(db_ref)
+            st.session_state.editing_appointment_key = None
+            st.success("Missione aggiornata!")
+            st.rerun()
+
+        if b_cancel.button("✖️ Annulla", use_container_width=True, key="btn_cancel_edit_ap"):
+            st.session_state.editing_appointment_key = None
+            st.rerun()
+
+
+# ==============================================================================
+# STATO SESSIONE & STILE INIZIALE
+# ==============================================================================
 if "db" not in st.session_state:
     st.session_state.db = load_db()
 if "authenticated_family" not in st.session_state:
@@ -1848,7 +1276,6 @@ if "editing_appointment_key" not in st.session_state:
 
 db = st.session_state.db
 families_dict = db.get("families", {})
-
 active_style_source = (
     families_dict.get(st.session_state.authenticated_family)
     if st.session_state.authenticated_family in families_dict
@@ -1857,490 +1284,9 @@ active_style_source = (
 inject_gta_vi_css(active_style_source)
 
 
-# -----------------------------------------------------------------------------
-# HELPER PROMEMORIA, PUSHOVER (MANUALE & AUTO NON DUPLICATO), MODIFICA & CARD
-# -----------------------------------------------------------------------------
-def get_active_reminders(appointments: list, user_filter: str, family_obj: dict | None = None) -> list:
-    now = family_now(family_obj)
-    triggered = []
-    for ap in appointments:
-        if ap.get("completed"):
-            continue
-        if user_filter != "Tutti" and user_filter not in ap.get("assigned_to", []):
-            continue
-        rem_label = ap.get("reminder", "Nessun promemoria")
-        delta = REMINDER_DELTAS.get(rem_label)
-        if not delta:
-            continue
-        try:
-            start_dt = datetime.strptime(f"{ap['date']} {ap['start_time']}", "%Y-%m-%d %H:%M")
-            trigger_dt = start_dt - delta
-            if trigger_dt <= now <= start_dt + timedelta(minutes=30):
-                triggered.append((ap, start_dt))
-        except Exception:
-            continue
-    return triggered
-
-
-def notify_appointment_pushover(
-    ap: dict,
-    family_obj: dict,
-    is_auto_reminder: bool = False,
-) -> list[tuple[str, bool, str]]:
-    """Invia notifica Pushover ai membri assegnati (usando chiave utente o chiave predefinita/gruppo)."""
-    po_cfg = family_obj.get("pushover_config", {})
-    api_token, default_user_key = get_resolved_pushover_credentials(po_cfg)
-    priority = int(po_cfg.get("priority", 0))
-    tz_label = format_family_tz_label(family_obj)
-
-    try:
-        date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
-    except Exception:
-        date_it = ap.get("date", "")
-
-    is_online = bool(ap.get("is_online"))
-    meeting_link = str(ap.get("meeting_link") or "").strip()
-    place_line = (
-        f"Meeting Online ({meeting_link or 'link non specificato'})"
-        if is_online
-        else f"{ap.get('location')}"
-    )
-
-    members_by_name = {m["name"]: m for m in family_obj.get("members", [])}
-    results = []
-
-    header_prefix = (
-        f"Promemoria ({ap.get('reminder')}) per"
-        if is_auto_reminder
-        else "Missione assegnata a"
-    )
-    push_title = (
-        f"VICE REMINDER // {ap.get('title', 'Missione')}"
-        if is_auto_reminder
-        else f"VICE FAMILY // {ap.get('title', 'Missione')}"
-    )
-
-    for member_name in ap.get("assigned_to", []):
-        m_info = members_by_name.get(member_name, {})
-        target_key = str(m_info.get("pushover_user_key") or "").strip() or default_user_key
-        if not target_key:
-            results.append((member_name, False, "User Key Pushover non impostata"))
-            continue
-
-        msg = (
-            f"Ciao {member_name}, {header_prefix}:\n"
-            f"• Evento: {ap.get('title')} [{ap.get('category', 'Famiglia')}]\n"
-            f"• Quando: {date_it} {ap.get('start_time')} - {ap.get('end_time')} ({tz_label})\n"
-            f"• Dove/Call: {place_line}\n"
-            f"• Promemoria: {ap.get('reminder')}\n"
-            f"• Note: {ap.get('notes') or 'Nessuna'}"
-        )
-        ok, info = send_pushover_notification(
-            message=msg,
-            user_key=target_key,
-            api_token=api_token,
-            title=push_title,
-            priority=priority,
-            url=meeting_link if is_online else "",
-            url_title="Apri Meeting Online" if (is_online and meeting_link) else "",
-        )
-        results.append((member_name, ok, info))
-
-    if any(r[1] for r in results):
-        ap["push_last_sent"] = family_now(family_obj).strftime("%d/%m/%Y %H:%M")
-
-    return results
-
-
-def auto_notify_active_reminders(
-    active_reminders: list,
-    family_obj: dict,
-    db_ref: dict,
-) -> list[tuple[str, str, bool, str]]:
-    """Invia Pushover una sola volta per (appuntamento, promemoria) quando entra nella finestra attiva."""
-    po_cfg = family_obj.get("pushover_config", {})
-    api_token, default_user_key = get_resolved_pushover_credentials(po_cfg)
-    has_any_user_key = bool(default_user_key) or any(
-        str(m.get("pushover_user_key") or "").strip() for m in family_obj.get("members", [])
-    )
-    if not api_token or not has_any_user_key:
-        return []
-
-    auto_logs: list[tuple[str, str, bool, str]] = []
-    db_changed = False
-
-    for ap, _ in active_reminders:
-        rem_label = str(ap.get("reminder") or "").strip()
-        if not rem_label or rem_label == "Nessun promemoria":
-            continue
-
-        sent_map = ap.setdefault("reminder_push_sent", {})
-        if rem_label in sent_map and sent_map[rem_label]:
-            continue
-
-        res = notify_appointment_pushover(ap, family_obj, is_auto_reminder=True)
-        any_ok = any(ok for _, ok, _ in res)
-        if any_ok:
-            sent_map[rem_label] = family_now(family_obj).strftime("%d/%m/%Y %H:%M")
-            db_changed = True
-
-        for m_name, ok, detail in res:
-            auto_logs.append((str(ap.get("title", "")), m_name, ok, detail))
-
-    if db_changed:
-        save_db(db_ref)
-
-    return auto_logs
-
-
-def _parse_hhmm(raw_t: str, fallback: time) -> time:
-    try:
-        parts = str(raw_t or "").strip().split(":")
-        return time(int(parts[0]), int(parts[1]))
-    except Exception:
-        return fallback
-
-
-def render_edit_appointment_panel(ap: dict, family_obj: dict, db_ref: dict, edit_key: str) -> None:
-    """Mostra il modulo per modificare un evento già salvato."""
-    member_names = [m["name"] for m in family_obj.get("members", [])]
-    meeting_links = family_obj.get("meeting_links", [])
-
-    st.markdown(f"#### ✏️ Modifica Evento: {html.escape(str(ap.get('title', '')))}")
-
-    with st.container(border=True):
-        c1, c2 = st.columns([2, 1])
-        with c1:
-            e_title = st.text_input(
-                "🎯 Titolo *",
-                value=str(ap.get("title", "")),
-                key=f"{edit_key}_title",
-            )
-        with c2:
-            cat_keys = list(CATEGORY_STYLES.keys())
-            curr_cat = ap.get("category", "Famiglia")
-            cat_idx = cat_keys.index(curr_cat) if curr_cat in cat_keys else 0
-            e_category = st.selectbox(
-                "🏷️ Categoria",
-                options=cat_keys,
-                index=cat_idx,
-                key=f"{edit_key}_cat",
-            )
-
-        d1, d2, d3 = st.columns(3)
-        with d1:
-            try:
-                curr_d = datetime.strptime(ap.get("date", str(date.today())), "%Y-%m-%d").date()
-            except Exception:
-                curr_d = date.today()
-            e_date = st.date_input("📅 Data", value=curr_d, format="DD/MM/YYYY", key=f"{edit_key}_date")
-        with d2:
-            e_start = st.time_input(
-                "⏰ Orario Inizio",
-                value=_parse_hhmm(ap.get("start_time", "17:00"), time(17, 0)),
-                key=f"{edit_key}_start",
-            )
-        with d3:
-            e_end = st.time_input(
-                "🏁 Orario Fine",
-                value=_parse_hhmm(ap.get("end_time", "18:00"), time(18, 0)),
-                key=f"{edit_key}_end",
-            )
-
-        e_online = st.checkbox(
-            "🌐 Meeting online",
-            value=bool(ap.get("is_online")),
-            key=f"{edit_key}_online",
-        )
-
-        rem_idx = REMINDER_OPTIONS.index(ap["reminder"]) if ap.get("reminder") in REMINDER_OPTIONS else 5
-        e_lat_val = None
-        e_lon_val = None
-        e_regeocode = False
-
-        if not e_online:
-            l1, l2 = st.columns([2, 1])
-            curr_loc = "" if ap.get("location") == "Meeting Online" else str(ap.get("location", ""))
-            with l1:
-                e_location = st.text_input(
-                    "📍 Luogo",
-                    value=curr_loc,
-                    placeholder="Es. Via Roma 10, Brescia",
-                    key=f"{edit_key}_loc",
-                )
-            with l2:
-                e_reminder = st.selectbox(
-                    "🔔 Promemoria",
-                    options=REMINDER_OPTIONS,
-                    index=rem_idx,
-                    key=f"{edit_key}_rem_pres",
-                )
-            e_meeting_link = ""
-            with st.expander("🧭 Coordinate GPS (opzionale)"):
-                g1, g2, g3 = st.columns([1.2, 1.2, 1.2])
-                lat_str = g1.text_input(
-                    "Latitudine",
-                    value="" if ap.get("lat") is None else str(ap.get("lat")),
-                    key=f"{edit_key}_lat",
-                )
-                lon_str = g2.text_input(
-                    "Longitudine",
-                    value="" if ap.get("lon") is None else str(ap.get("lon")),
-                    key=f"{edit_key}_lon",
-                )
-                e_regeocode = g3.checkbox(
-                    "Ricalcola da indirizzo",
-                    value=False,
-                    key=f"{edit_key}_regeo",
-                )
-                if lat_str.strip() and lon_str.strip():
-                    try:
-                        e_lat_val = float(lat_str.strip().replace(",", "."))
-                        e_lon_val = float(lon_str.strip().replace(",", "."))
-                    except ValueError:
-                        st.warning("Coordinate GPS non valide: verrà usata la geocodifica se richiesta.")
-        else:
-            e_location = "Meeting Online"
-            link_opts = ["— Mantieni / modifica link sotto —"] + [
-                f"{item['label']} ({item['url']})" for item in meeting_links
-            ]
-            col_ls, col_rm = st.columns([2, 1])
-            with col_ls:
-                sel_l = st.selectbox(
-                    "🔗 Scegli da link salvati",
-                    options=link_opts,
-                    key=f"{edit_key}_link_sel",
-                )
-            with col_rm:
-                e_reminder = st.selectbox(
-                    "🔔 Promemoria",
-                    options=REMINDER_OPTIONS,
-                    index=rem_idx,
-                    key=f"{edit_key}_rem_on",
-                )
-
-            curr_url = str(ap.get("meeting_link") or "")
-            if sel_l != "— Mantieni / modifica link sotto —":
-                idx_l = link_opts.index(sel_l) - 1
-                if 0 <= idx_l < len(meeting_links):
-                    curr_url = meeting_links[idx_l]["url"]
-
-            e_meeting_link = st.text_input(
-                "🔗 Link chiamata online *",
-                value=curr_url,
-                placeholder="https://meet.google.com/...",
-                key=f"{edit_key}_link_txt",
-            )
-
-        valid_defaults = [m for m in ap.get("assigned_to", []) if m in member_names] or member_names
-        e_assigned = st.multiselect(
-            "👥 Assegnato a *",
-            options=member_names,
-            default=valid_defaults,
-            key=f"{edit_key}_assigned",
-        )
-
-        e_notes = st.text_area(
-            "📝 Note",
-            value=str(ap.get("notes", "")),
-            key=f"{edit_key}_notes",
-        )
-
-        e_completed = st.checkbox(
-            "✅ Missione completata",
-            value=bool(ap.get("completed")),
-            key=f"{edit_key}_comp",
-        )
-
-        b_save, b_cancel = st.columns([1.4, 1.2])
-        with b_save:
-            if st.button("💾 Salva Modifiche", key=f"{edit_key}_btn_save", use_container_width=True):
-                if not e_title.strip():
-                    st.error("Inserisci un titolo valido.")
-                elif not e_assigned:
-                    st.error("Seleziona almeno un membro assegnato.")
-                elif e_end < e_start:
-                    st.error("L'orario di fine non può essere precedente all'orario di inizio.")
-                elif e_online and not e_meeting_link.strip():
-                    st.error("Inserisci o seleziona un link per il meeting online.")
-                else:
-                    final_lat, final_lon = None, None
-                    if not e_online:
-                        clean_loc = e_location.strip() or "Luogo non specificato"
-                        if not e_regeocode and e_lat_val is not None and e_lon_val is not None:
-                            final_lat, final_lon = e_lat_val, e_lon_val
-                        elif clean_loc != "Luogo non specificato":
-                            with st.spinner("Aggiornamento coordinate sulla mappa..."):
-                                g_lat, g_lon = geocode_address(clean_loc)
-                            if g_lat is not None and g_lon is not None:
-                                final_lat, final_lon = g_lat, g_lon
-                            elif e_lat_val is not None and e_lon_val is not None:
-                                final_lat, final_lon = e_lat_val, e_lon_val
-
-                    old_date = ap.get("date")
-                    old_start = ap.get("start_time")
-                    new_date_str = str(e_date)
-                    new_start_str = e_start.strftime("%H:%M")
-
-                    if old_date != new_date_str or old_start != new_start_str:
-                        ap["reminder_push_sent"] = {}
-
-                    ap["title"] = e_title.strip()
-                    ap["category"] = e_category
-                    ap["date"] = new_date_str
-                    ap["start_time"] = new_start_str
-                    ap["end_time"] = e_end.strftime("%H:%M")
-                    ap["is_online"] = e_online
-                    ap["location"] = "Meeting Online" if e_online else (e_location.strip() or "Luogo non specificato")
-                    ap["meeting_link"] = e_meeting_link.strip() if e_online else ""
-                    ap["lat"] = final_lat
-                    ap["lon"] = final_lon
-                    ap["reminder"] = e_reminder
-                    ap["assigned_to"] = e_assigned
-                    ap["notes"] = e_notes.strip()
-                    ap["completed"] = e_completed
-
-                    save_db(db_ref)
-                    st.session_state.editing_appointment_key = None
-                    st.success("Evento aggiornato con successo!")
-                    st.rerun()
-
-        with b_cancel:
-            if st.button("❌ Annulla", key=f"{edit_key}_btn_cancel", use_container_width=True):
-                st.session_state.editing_appointment_key = None
-                st.rerun()
-
-
-def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix: str = ""):
-    st_cfg = get_family_ui_style(family_obj)
-    is_completed = bool(ap.get("completed"))
-    cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": st_cfg["primary_color"], "badge": "M"})
-
-    if is_completed:
-        accent = "#6b7280"
-        card_bg = "rgba(107, 114, 128, 0.09)"
-        card_border = "#6b7280"
-        text_color = "#9ca3af"
-        muted_color = "#9ca3af"
-        badge_char = "✓"
-        status_label = "COMPLETATA"
-        opacity_val = "0.72"
-    else:
-        accent = cat_info["color"]
-        card_bg = "rgba(19, 12, 38, 0.96)"
-        card_border = accent
-        text_color = "#e5defa"
-        muted_color = "#c8bee6"
-        badge_char = cat_info["badge"]
-        status_label = str(ap.get("category", "MISSIONE")).upper()
-        opacity_val = "1.0"
-
-    try:
-        date_it = datetime.strptime(ap["date"], "%Y-%m-%d").strftime("%d/%m/%Y")
-    except Exception:
-        date_it = ap.get("date", "")
-
-    push_tag = (
-        f'<span class="hud-pill" style="border-color:#9ca3af; color:#9ca3af; background:rgba(156,163,175,0.12);">🔔 Pushover: {html.escape(str(ap["push_last_sent"]))}</span>'
-        if (ap.get("push_last_sent") and is_completed)
-        else (
-            f'<span class="hud-pill" style="border-color:#00ff9d; color:#00ff9d;">🔔 Pushover: {html.escape(str(ap["push_last_sent"]))}</span>'
-            if ap.get("push_last_sent")
-            else ""
-        )
-    )
-    tz_label = format_family_tz_label(family_obj)
-    is_online = bool(ap.get("is_online"))
-    meeting_link = str(ap.get("meeting_link") or "").strip()
-
-    if is_online:
-        link_html = render_meeting_link_html(
-            meeting_link=meeting_link,
-            is_completed=is_completed,
-            secondary_color=st_cfg["secondary_color"],
-        )
-        loc_html = f'<span style="color:{text_color};">🌐 <strong>Meeting Online</strong>{link_html}</span>'
-    else:
-        loc_html = f'<span style="color:{text_color};">📍 <strong>{html.escape(str(ap["location"]))}</strong></span>'
-
-    assigned_str = ", ".join(ap.get("assigned_to", []))
-    notes_text = ap.get("notes") or "Nessuna nota."
-
-    rem_pill_style = (
-        'style="border-color:#9ca3af; color:#9ca3af; background:rgba(156,163,175,0.12);"'
-        if is_completed
-        else ""
-    )
-    usr_pill_style = (
-        'style="border-color:#9ca3af; color:#9ca3af; background:rgba(156,163,175,0.12);"'
-        if is_completed
-        else f'style="border-color:{st_cfg["primary_color"]}; color:{st_cfg["primary_color"]};"'
-    )
-
-    card_html = (
-        f'<div class="mission-card" style="background:{card_bg}; border-left-color:{accent}; '
-        f'border-top-color:{card_border}44; border-right-color:{card_border}44; border-bottom-color:{card_border}44; '
-        f'opacity:{opacity_val};">'
-        f'<div class="mission-header">'
-        f'<div class="mission-title" style="color:{text_color};">[{badge_char}] {html.escape(str(ap["title"]))}</div>'
-        f'<span class="mission-badge" style="background:{accent}22; color:{accent}; border:1px solid {accent};">{html.escape(status_label)}</span>'
-        f'</div>'
-        f'<div style="color:{text_color}; font-size:0.92rem; margin-bottom:6px;">'
-        f'📅 <strong>{date_it}</strong> &nbsp;|&nbsp; '
-        f'⏰ <strong>{html.escape(str(ap["start_time"]))} - {html.escape(str(ap["end_time"]))}</strong> ({html.escape(tz_label)}) &nbsp;|&nbsp; '
-        f'{loc_html}'
-        f'</div>'
-        f'<div>'
-        f'<span class="hud-pill" {rem_pill_style}>🔔 {html.escape(str(ap["reminder"]))}</span>'
-        f'<span class="hud-pill" {usr_pill_style}>👥 {html.escape(assigned_str)}</span>'
-        f'{push_tag}'
-        f'</div>'
-        f'<div style="margin-top:8px; color:{muted_color}; font-size:0.88rem;">📝 <em>{html.escape(str(notes_text))}</em></div>'
-        f'</div>'
-    )
-    st.markdown(card_html, unsafe_allow_html=True)
-
-    active_edit_key = f"{key_prefix}_{ap['id']}"
-    b1, b2, b3, b4, _ = st.columns([1.2, 1.0, 1.35, 1.0, 1.45])
-    with b1:
-        toggle_lbl = "↩️ Riapri" if is_completed else "✅ Completa"
-        if st.button(toggle_lbl, key=f"{key_prefix}_toggle_{ap['id']}"):
-            ap["completed"] = not is_completed
-            save_db(db_ref)
-            st.rerun()
-    with b2:
-        if st.button("✏️ Modifica", key=f"{key_prefix}_edit_{ap['id']}"):
-            if st.session_state.editing_appointment_key == active_edit_key:
-                st.session_state.editing_appointment_key = None
-            else:
-                st.session_state.editing_appointment_key = active_edit_key
-            st.rerun()
-    with b3:
-        if st.button("🔔 Invia Pushover", key=f"{key_prefix}_push_{ap['id']}"):
-            res = notify_appointment_pushover(ap, family_obj, is_auto_reminder=False)
-            save_db(db_ref)
-            for m_name, ok, detail in res:
-                if ok:
-                    st.success(f"{m_name}: {detail}")
-                else:
-                    st.warning(f"{m_name}: {detail}")
-    with b4:
-        if st.button("🗑️ Elimina", key=f"{key_prefix}_del_{ap['id']}"):
-            if st.session_state.editing_appointment_key == active_edit_key:
-                st.session_state.editing_appointment_key = None
-            family_obj["appointments"] = [
-                item for item in family_obj["appointments"] if item["id"] != ap["id"]
-            ]
-            save_db(db_ref)
-            st.rerun()
-
-    if st.session_state.editing_appointment_key == active_edit_key:
-        render_edit_appointment_panel(ap, family_obj, db_ref, edit_key=active_edit_key)
-
-
-# =============================================================================
+# ==============================================================================
 # 1. HOME / LANDING PAGE (SCELTA FAMIGLIA + PASSWORD FAMIGLIA O UTENTE)
-# =============================================================================
+# ==============================================================================
 if not st.session_state.authenticated_family:
     st.markdown(
         """
@@ -2348,7 +1294,7 @@ if not st.session_state.authenticated_family:
             <div style="color:#00f0ff; font-weight:800; letter-spacing:2px; font-size:0.82rem;">
                 VICE CITY FAMILY NETWORK // HUD v6.5
             </div>
-            <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
+            <h1 class="vice-hero-title">VICE FAMILY // AGENDA & MISSIONI</h1>
             <p class="vice-hero-sub">
                 Seleziona la tua famiglia, inserisci il codice di accesso e gestisci appuntamenti, promemoria, calendario, mappa e notifiche Pushover.
             </p>
@@ -2440,301 +1386,129 @@ if not st.session_state.authenticated_family:
     st.stop()
 
 
-# =============================================================================
-# AREA OPERATIVA POST-ACCESSO
-# =============================================================================
+# ==============================================================================
+# CONTESTO FAMIGLIA AUTENTICATA & PROMEMORIA PUSHOVER AUTOMATICI
+# ==============================================================================
 current_family_name = st.session_state.authenticated_family
-if current_family_name not in families_dict:
-    st.session_state.authenticated_family = None
-    st.rerun()
-
 family_obj = families_dict[current_family_name]
-family_tz_label = format_family_tz_label(family_obj)
 family_ui_style = get_family_ui_style(family_obj)
 members = family_obj.get("members", [])
 member_names = [m["name"] for m in members]
 appointments = family_obj.get("appointments", [])
 meeting_links = family_obj.get("meeting_links", [])
 
+process_automatic_pushover_reminders(family_obj, db)
+
+
+# ==============================================================================
+# SIDEBAR DI NAVIGAZIONE & CAMBIO PROFILO
+# ==============================================================================
 with st.sidebar:
-    st.markdown(
-        f"""
-        <div style="padding: 10px 4px 14px 4px; border-bottom: 1px solid {_hex_to_rgba(family_ui_style['secondary_color'], 0.35)};">
-            <div style="color:{family_ui_style['primary_color']}; font-weight:900; font-size:0.78rem; letter-spacing:1.5px;">QUARTIER GENERALE ATTIVO</div>
-            <div style="font-family:'Oswald',sans-serif; font-size:1.55rem; color:#fff;">{html.escape(current_family_name)}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    st.markdown(f"### 🌴 {html.escape(current_family_name)}")
+    st.caption(f"🕒 {format_family_tz_label(family_obj)} — {family_now(family_obj).strftime('%d/%m/%Y %H:%M')}")
 
     viewer_choices = ["Tutti"] + member_names
-    current_viewer_idx = (
-        viewer_choices.index(st.session_state.active_user)
-        if st.session_state.active_user in viewer_choices
-        else 0
-    )
-    selected_sidebar_viewer = st.selectbox(
-        "👤 Visualizza per utente",
-        options=viewer_choices,
-        index=current_viewer_idx,
-        key="sidebar_viewer_select",
-    )
-
-    if selected_sidebar_viewer != st.session_state.active_user:
-        if selected_sidebar_viewer == "Tutti":
-            st.session_state.active_user = "Tutti"
-            st.session_state.pending_user_switch = None
-            st.rerun()
-        else:
-            st.session_state.pending_user_switch = selected_sidebar_viewer
+    curr_idx = viewer_choices.index(st.session_state.active_user) if st.session_state.active_user in viewer_choices else 0
+    picked_user = st.selectbox("👤 Profilo attivo", options=viewer_choices, index=curr_idx)
+    if picked_user != st.session_state.active_user:
+        st.session_state.pending_user_switch = picked_user
 
     if st.session_state.pending_user_switch and st.session_state.pending_user_switch != st.session_state.active_user:
-        target_uname = st.session_state.pending_user_switch
-        target_m = next((m for m in members if m["name"] == target_uname), None)
-        with st.container(border=True):
-            st.markdown(f"**🔐 Password richiesta per passare a {html.escape(target_uname)}**")
-            switch_pwd = st.text_input(
-                f"Password {target_uname}",
-                type="password",
-                key=f"switch_pwd_input_{target_uname}",
-            )
-            sc1, sc2 = st.columns(2)
-            with sc1:
-                if st.button("Conferma", key="btn_confirm_user_switch", use_container_width=True):
-                    if target_m and verify_password(switch_pwd, target_m.get("password_hash", "")):
-                        st.session_state.active_user = target_uname
-                        st.session_state.pending_user_switch = None
-                        st.rerun()
-                    else:
-                        st.error("Password utente errata.")
-            with sc2:
-                if st.button("Annulla", key="btn_cancel_user_switch", use_container_width=True):
-                    st.session_state.pending_user_switch = None
-                    st.rerun()
+        target_u = st.session_state.pending_user_switch
+        st.info(f"Conferma password per passare a **{target_u}**:")
+        sw_pwd = st.text_input("Password", type="password", key="sidebar_switch_pwd")
+        sb1, sb2 = st.columns(2)
+        if sb1.button("Conferma", use_container_width=True):
+            m_rec = next((m for m in members if m["name"] == target_u), None)
+            if target_u == "Tutti" or verify_password(sw_pwd, family_obj.get("password", "")) or (
+                m_rec and verify_password(sw_pwd, m_rec.get("password_hash", ""))
+            ):
+                st.session_state.active_user = target_u
+                st.session_state.pending_user_switch = None
+                st.rerun()
+            else:
+                st.error("Password errata.")
+        if sb2.button("Annulla", use_container_width=True):
+            st.session_state.pending_user_switch = None
+            st.rerun()
 
+    st.divider()
     nav_page = st.radio(
-        "📡 Modalità HUD",
+        "Navigazione",
         options=[
-            "📅 Calendario Mensile",
             "🗺️ Mappa Missioni & Lista",
+            "📅 Calendario Mensile",
             "➕ Nuova Missione / Appuntamento",
-            "⚙️ Impostazioni Famiglia & Password",
+            "⚙️ Impostazioni Famiglia",
         ],
     )
 
-    gh_sidebar = db.get("github_sync", {})
-    if gh_sidebar.get("last_sync"):
-        st.caption(f"☁️ Ultimo sync GitHub:\n{gh_sidebar['last_sync']} ({gh_sidebar.get('last_sync_mode', '')})")
-
-    st.markdown("---")
-    if st.button("🚪 Cambia Famiglia / Esci", use_container_width=True):
+    st.divider()
+    if st.button("🚪 Esci dalla Famiglia", use_container_width=True):
         st.session_state.authenticated_family = None
+        st.session_state.active_user = "Tutti"
         st.session_state.pending_user_switch = None
-        st.session_state.editing_appointment_key = None
         st.rerun()
 
-# Header principale
+
+# ==============================================================================
+# HEADER & BANNER PROMEMORIA ATTIVI
+# ==============================================================================
 st.markdown(
     f"""
     <div class="vice-hero">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-            <div>
-                <div style="color:{family_ui_style['secondary_color']}; font-weight:800; font-size:0.8rem; letter-spacing:2px;">
-                    VICE FAMILY HUD // {html.escape(current_family_name.upper())}
-                </div>
-                <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
-            </div>
-            <div style="text-align:right;">
-                <span class="hud-pill">🕒 {html.escape(family_tz_label)}</span>
-                <span class="hud-pill">👤 Utente: {html.escape(st.session_state.active_user)}</span>
-                <span class="hud-pill">📌 Missioni: {len(appointments)}</span>
-            </div>
+        <div style="color:{family_ui_style['secondary_color']}; font-weight:800; letter-spacing:2px; font-size:0.78rem;">
+            VICE FAMILY // {html.escape(current_family_name.upper())} — PROFILO: {html.escape(st.session_state.active_user.upper())}
         </div>
+        <h2 class="vice-hero-title" style="font-size:1.6rem;">AGENDA CONDIVISA & MISSIONI</h2>
+        <p class="vice-hero-sub">Fuso attivo: {html.escape(format_family_tz_label(family_obj))}</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-# Banner promemoria attivi + invio automatico Pushover senza duplicati
-active_reminders = get_active_reminders(appointments, st.session_state.active_user, family_obj)
-if active_reminders:
-    auto_push_logs = auto_notify_active_reminders(active_reminders, family_obj, db)
-    for ev_title, m_name, ok, detail in auto_push_logs:
-        if ok:
-            st.toast(f"🔔 Pushover automatico ({ev_title} → {m_name}): {detail}", icon="🔔")
-
-    for ap, start_dt in active_reminders:
-        place_info = (
-            f"Online ({ap.get('meeting_link')})"
-            if ap.get("is_online") and ap.get("meeting_link")
-            else ("Meeting Online" if ap.get("is_online") else ap.get("location", ""))
-        )
-        sent_stamp = (ap.get("reminder_push_sent") or {}).get(ap.get("reminder", ""), "")
-        auto_badge = (
-            f' &nbsp;|&nbsp; <span style="color:#00ff9d; font-weight:700;">📲 Push inviata ({html.escape(sent_stamp)})</span>'
-            if sent_stamp
-            else ""
-        )
-        st.markdown(
-            f"""
-            <div class="reminder-alert">
-                🔔 <strong>PROMEMORIA MISSIONE ({html.escape(str(ap['reminder']).upper())}):</strong>
-                <b>{html.escape(str(ap['title']))}</b> — Il <b>{start_dt.strftime('%d/%m/%Y')}</b> alle <b>{html.escape(str(ap['start_time']))}</b> ({html.escape(family_tz_label)})
-                presso <b>{html.escape(str(place_info))}</b> (Per: {html.escape(', '.join(ap.get('assigned_to', [])))})
-                {auto_badge}
+active_rems = get_active_reminders(family_obj, active_user=st.session_state.active_user)
+if active_rems:
+    rem_lines = [
+        f"• <b>{html.escape(ap.get('title', ''))}</b> — {s_dt.strftime('%d/%m/%Y %H:%M')} ({html.escape(ap.get('reminder', ''))})"
+        for ap, s_dt in active_rems
+    ]
+    st.markdown(
+        f"""
+        <div class="mission-card" style="border-left-color:{family_ui_style['accent_color']};">
+            <div style="font-weight:800; color:{family_ui_style['accent_color']}; margin-bottom:4px;">
+                🚨 MISSION ALERT // PROMEMORIA ATTIVI ({len(active_rems)})
             </div>
-            """,
-            unsafe_allow_html=True,
-        )
+            <div style="font-size:0.9rem; color:#ffffff;">{'<br>'.join(rem_lines)}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-filtered_appointments = [
-    ap
-    for ap in appointments
-    if st.session_state.active_user == "Tutti"
-    or st.session_state.active_user in ap.get("assigned_to", [])
-]
+render_edit_appointment_modal_inline(family_obj, db, member_names)
+
+filtered_appointments = []
+for ap in appointments:
+    assigned = ap.get("assigned_to", [])
+    if st.session_state.active_user == "Tutti" or not assigned or st.session_state.active_user in assigned:
+        filtered_appointments.append(ap)
+
 filtered_appointments.sort(key=lambda x: (x.get("date", ""), x.get("start_time", "")))
 
 
-# =============================================================================
-# PAGINA 0: CALENDARIO MENSILE INTERATTIVO (STILE GTA VI / VICE CITY HUD)
-# =============================================================================
-if nav_page == "📅 Calendario Mensile":
-    st.markdown(
-        f"""
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-            <div>
-                <div style="color:{family_ui_style['accent_color']}; font-size:0.75rem; font-weight:800; letter-spacing:2px; text-transform:uppercase;">
-                    VICE SCHEDULE // PIANIFICAZIONE MENSILE
-                </div>
-                <h3 style="margin:0;">📅 Calendario Missioni</h3>
-            </div>
-            <span class="hud-pill">✨ Clicca un giorno o una missione per i dettagli</span>
-        </div>
-        <div class="vice-calendar-shell">
-        """,
-        unsafe_allow_html=True,
-    )
-
-    cal_events = []
-    for ap in filtered_appointments:
-        cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": family_ui_style["primary_color"], "badge": "M"})
-        ev_color = "#525266" if ap.get("completed") else cat_info["color"]
-        online_prefix = "🌐 " if ap.get("is_online") else ""
-        cal_events.append(
-            {
-                "id": ap["id"],
-                "title": f"[{cat_info['badge']}] {ap['start_time']} {online_prefix}{ap['title']} ({', '.join(ap.get('assigned_to', []))})",
-                "start": f"{ap['date']}T{ap['start_time']}:00",
-                "end": f"{ap['date']}T{ap['end_time']}:00",
-                "backgroundColor": ev_color,
-                "borderColor": ev_color,
-                "textColor": "#080510" if ev_color in ["#00f0ff", "#ff9e00", "#00ff9d"] else "#ffffff",
-            }
-        )
-
-    calendar_options = {
-        "locale": "it",
-        "initialView": "dayGridMonth",
-        "firstDay": 1,
-        "headerToolbar": {
-            "left": "prev,next today",
-            "center": "title",
-            "right": "dayGridMonth,listWeek",
-        },
-        "buttonText": {
-            "today": "Oggi",
-            "month": "Mese",
-            "list": "Lista Settimana",
-        },
-        "selectable": True,
-        "dayMaxEvents": False,
-    }
-
-    cal_state = calendar(
-        events=cal_events,
-        options=calendar_options,
-        key="vice_monthly_calendar",
-    )
-
-    st.markdown("</div>", unsafe_allow_html=True)
-
-    if isinstance(cal_state, dict):
-        if cal_state.get("eventClick"):
-            clicked_ev = cal_state["eventClick"].get("event", {})
-            ev_id = clicked_ev.get("id")
-            match = next((x for x in filtered_appointments if x["id"] == ev_id), None)
-            if match:
-                st.session_state.selected_calendar_date = match["date"]
-        elif cal_state.get("dateClick"):
-            raw_date = cal_state["dateClick"].get("date", "")
-            if raw_date:
-                st.session_state.selected_calendar_date = raw_date[:10]
-
-    try:
-        default_d = datetime.strptime(st.session_state.selected_calendar_date, "%Y-%m-%d").date()
-    except Exception:
-        default_d = date.today()
-
-    day_str = st.session_state.selected_calendar_date
-    day_items = [ap for ap in filtered_appointments if ap.get("date") == day_str]
-    day_it_label = datetime.strptime(day_str, "%Y-%m-%d").strftime("%d/%m/%Y")
-
-    st.markdown(
-        f"""
-        <div class="vice-day-hud">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-                <div>
-                    <div style="color:{family_ui_style['secondary_color']}; font-size:0.74rem; font-weight:800; letter-spacing:2px; text-transform:uppercase;">
-                        DAY BRIEFING // DETTAGLIO GIORNO
-                    </div>
-                    <div style="font-family:'Oswald',sans-serif; font-size:1.45rem; color:#ffffff; letter-spacing:1px; text-transform:uppercase;">
-                        📌 {html.escape(day_it_label)}
-                    </div>
-                </div>
-                <div>
-                    <span class="hud-pill" style="border-color:{family_ui_style['accent_color']}; color:{family_ui_style['accent_color']};">
-                        ⚡ {len(day_items)} {'MISSIONE' if len(day_items) == 1 else 'MISSIONI'}
-                    </span>
-                </div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    c_sel1, c_sel2 = st.columns([1.3, 2.7])
-    with c_sel1:
-        chosen_day = st.date_input("🗓️ Cambia data briefing", value=default_d, format="DD/MM/YYYY")
-        if str(chosen_day) != st.session_state.selected_calendar_date:
-            st.session_state.selected_calendar_date = str(chosen_day)
-            st.rerun()
-    with c_sel2:
-        st.caption(
-            f"Visualizzazione per **{st.session_state.active_user}** · Fuso orario: **{family_tz_label}**"
-        )
-
-    if not day_items:
-        st.info("Nessun appuntamento programmato per questo giorno.")
-    else:
-        for ap in day_items:
-            render_appointment_card(ap, family_obj, db, key_prefix="cal")
-
-
-# =============================================================================
-# PAGINA 1: MAPPA MISSIONI GTA + MAPPA NEURALE ONLINE + LISTA + EXPORT
-# =============================================================================
-elif nav_page == "🗺️ Mappa Missioni & Lista":
-    col_filter1, col_filter2 = st.columns([2, 1])
-    with col_filter1:
-        show_completed = st.checkbox("Mostra anche le missioni completate", value=True)
-    with col_filter2:
+# ==============================================================================
+# PAGINA 1: MAPPA MISSIONI & LISTA
+# ==============================================================================
+if nav_page == "🗺️ Mappa Missioni & Lista":
+    top_c1, top_c2 = st.columns([1.4, 2.6])
+    with top_c1:
         view_mode = st.radio(
-            "Layout",
+            "Modalità vista",
             options=["Mappa + Lista", "Solo Mappa GTA", "Solo Lista"],
             horizontal=True,
-            label_visibility="collapsed",
         )
+    with top_c2:
+        show_completed = st.checkbox("Mostra anche missioni completate", value=False)
 
     visible_appointments = [
         ap for ap in filtered_appointments if show_completed or not ap.get("completed")
@@ -2768,10 +1542,8 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
             if cat_ok and user_ok:
                 map_scoped_appointments.append(ap)
 
-        online_active_appointments = [
-            ap
-            for ap in map_scoped_appointments
-            if bool(ap.get("is_online")) and not bool(ap.get("completed"))
+        online_visible_appointments = [
+            ap for ap in map_scoped_appointments if bool(ap.get("is_online"))
         ]
 
         geo_items = [
@@ -2818,7 +1590,7 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
 
         folium.TileLayer(
             tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
-            attr="Tiles &copy; Esri &mdash; Source: Esri, HERE, Garmin, USGS, Intermap, INCREMENT P, NRCAN, Esri Japan, METI, Esri China (Hong Kong), Esri (Thailand), TomTom",
+            attr="Tiles &copy; Esri",
             name="Vice City Radar",
             overlay=False,
             control=False,
@@ -2838,17 +1610,17 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
                         border:2px solid {marker_color}; box-shadow:0 0 14px {marker_color}66;
                         border-radius:10px; padding:10px; min-width:230px;">
                 <div style="color:{marker_color}; font-weight:800; font-size:11px; text-transform:uppercase; letter-spacing:1px;">
-                    MISSIONE // {ap.get('category', 'Famiglia')}
+                    MISSIONE // {html.escape(str(ap.get('category', 'Famiglia')))}
                 </div>
-                <div style="font-size:15px; font-weight:800; margin:3px 0 6px 0;">{ap['title']}</div>
+                <div style="font-size:15px; font-weight:800; margin:3px 0 6px 0;">{html.escape(str(ap['title']))}</div>
                 <div style="font-size:12px; color:#e6dcff;">
-                    📅 <b>{date_it}</b> | ⏰ <b>{ap['start_time']} - {ap['end_time']}</b><br>
-                    📍 {ap['location']}<br>
-                    🔔 Promemoria: <b>{ap['reminder']}</b><br>
-                    👥 Per: <b>{', '.join(ap.get('assigned_to', []))}</b>
+                    📅 <b>{html.escape(date_it)}</b> | ⏰ <b>{html.escape(str(ap['start_time']))} - {html.escape(str(ap['end_time']))}</b><br>
+                    📍 {html.escape(str(ap['location']))}<br>
+                    🔔 Promemoria: <b>{html.escape(str(ap['reminder']))}</b><br>
+                    👥 Per: <b>{html.escape(', '.join(ap.get('assigned_to', [])))}</b>
                 </div>
                 <div style="margin-top:6px; padding-top:6px; border-top:1px solid #3c226b; font-size:11px; color:{family_ui_style['accent_color']};">
-                    📝 {ap.get('notes') or 'Nessuna nota aggiuntiva'}
+                    📝 {html.escape(str(ap.get('notes') or 'Nessuna nota aggiuntiva'))}
                 </div>
             </div>
             """
@@ -2866,9 +1638,8 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
                 font-size: 15px;
                 display: flex;
                 align-items: center;
-                justify-content: center;
-                font-family: Oswald, sans-serif;">
-                {badge_char}
+                justify-content: center;">
+                {html.escape(str(badge_char))}
             </div>
             """
 
@@ -2939,7 +1710,7 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
             components.html(gta_vi_radar_wrapper, height=450, scrolling=False)
         with col_neural_right:
             render_neural_map_box(
-                online_items=online_active_appointments,
+                online_items=online_visible_appointments,
                 members_list=members,
                 ui_style=family_ui_style,
                 height=450,
@@ -2984,223 +1755,210 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
                 render_appointment_card(ap, family_obj, db, key_prefix="list")
 
 
-# =============================================================================
-# PAGINA 2: AGGIUNGI NUOVO APPUNTAMENTO / MISSIONE (SINGOLO O DA TEMPLATE CSV)
-# =============================================================================
+# ==============================================================================
+# PAGINA 2: CALENDARIO MENSILE INTERATTIVO
+# ==============================================================================
+elif nav_page == "📅 Calendario Mensile":
+    st.markdown(
+        f"""
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+            <div>
+                <div style="color:{family_ui_style['accent_color']}; font-size:0.75rem; font-weight:800; letter-spacing:2px; text-transform:uppercase;">
+                    VICE SCHEDULE // PIANIFICAZIONE MENSILE
+                </div>
+                <h3 style="margin:0;">📅 Calendario Missioni</h3>
+            </div>
+            <span class="hud-pill">✨ Clicca un giorno o una missione per i dettagli</span>
+        </div>
+        <div class="vice-calendar-shell">
+        """,
+        unsafe_allow_html=True,
+    )
+
+    cal_events = []
+    for ap in filtered_appointments:
+        cat_info = CATEGORY_STYLES.get(ap.get("category", "Famiglia"), {"color": family_ui_style["primary_color"], "badge": "M"})
+        ev_color = "#525266" if ap.get("completed") else cat_info["color"]
+        online_prefix = "🌐 " if ap.get("is_online") else ""
+        cal_events.append(
+            {
+                "id": ap["id"],
+                "title": f"{ap['start_time']} {online_prefix}{ap['title']} ({', '.join(ap.get('assigned_to', []))})",
+                "start": f"{ap['date']}T{ap['start_time']}:00",
+                "end": f"{ap['date']}T{ap['end_time']}:00",
+                "backgroundColor": ev_color,
+                "borderColor": ev_color,
+                "textColor": "#080510" if ev_color in ["#00f0ff", "#ff9e00", "#00ff9d"] else "#ffffff",
+            }
+        )
+
+    calendar_options = {
+        "locale": "it",
+        "initialView": "dayGridMonth",
+        "firstDay": 1,
+        "headerToolbar": {
+            "left": "prev,next today",
+            "center": "title",
+            "right": "dayGridMonth,listWeek",
+        },
+        "buttonText": {
+            "today": "Oggi",
+            "month": "Mese",
+            "list": "Lista Settimana",
+        },
+        "selectable": True,
+        "dayMaxEvents": False,
+    }
+
+    cal_state = calendar(
+        events=cal_events,
+        options=calendar_options,
+        key="vice_monthly_calendar",
+    )
+    st.markdown("</div>", unsafe_allow_html=True)
+
+    if isinstance(cal_state, dict):
+        if cal_state.get("dateClick", {}).get("date"):
+            st.session_state.selected_calendar_date = str(cal_state["dateClick"]["date"])[:10]
+        elif cal_state.get("eventClick", {}).get("event", {}).get("start"):
+            st.session_state.selected_calendar_date = str(cal_state["eventClick"]["event"]["start"])[:10]
+
+    sel_day_str = st.session_state.selected_calendar_date
+    try:
+        sel_day_it = datetime.strptime(sel_day_str, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except Exception:
+        sel_day_it = sel_day_str
+
+    st.markdown(f"### 📌 Missioni del giorno: **{sel_day_it}**")
+    day_aps = [ap for ap in filtered_appointments if ap.get("date") == sel_day_str]
+    if not day_aps:
+        st.info("Nessuna missione programmata per questa data.")
+    else:
+        for ap in day_aps:
+            render_appointment_card(ap, family_obj, db, key_prefix="cal")
+
+
+# ==============================================================================
+# PAGINA 3: NUOVA MISSIONE / APPUNTAMENTO & IMPORT CSV
+# ==============================================================================
 elif nav_page == "➕ Nuova Missione / Appuntamento":
-    tab_single, tab_csv = st.tabs(["➕ Singolo Appuntamento", "📥 Importa da Template CSV"])
+    st.subheader("➕ Crea Nuova Missione / Appuntamento")
 
-    with tab_single:
-        st.subheader("➕ Crea Nuova Missione Familiare")
+    n_title = st.text_input("Titolo missione *", placeholder="Es. Allenamento calcio / Visita oculistica")
+    c_f1, c_f2, c_f3 = st.columns(3)
+    with c_f1:
+        n_cat = st.selectbox("Categoria", options=list(CATEGORY_STYLES.keys()), index=0)
+    with c_f2:
+        n_date = st.date_input("Data", value=date.today())
+    with c_f3:
+        n_rem = st.selectbox("Promemoria", options=REMINDER_OPTIONS, index=4)
 
-        c1, c2 = st.columns([2, 1])
-        with c1:
-            title = st.text_input(
-                "🎯 Titolo Appuntamento / Missione *",
-                placeholder="Es. Allenamento Calcio / Riunione Online",
-                key="new_ev_title",
-            )
-        with c2:
-            category = st.selectbox(
-                "🏷️ Categoria Icona Mappa",
-                options=list(CATEGORY_STYLES.keys()),
-                key="new_ev_category",
-            )
+    t_c1, t_c2 = st.columns(2)
+    with t_c1:
+        n_start = st.time_input("Ora inizio", value=datetime.strptime("09:00", "%H:%M").time())
+    with t_c2:
+        n_end = st.time_input("Ora fine", value=datetime.strptime("10:00", "%H:%M").time())
 
-        d1, d2, d3 = st.columns(3)
-        with d1:
-            ap_date = st.date_input("📅 Data", value=date.today(), format="DD/MM/YYYY", key="new_ev_date")
-        with d2:
-            start_t = st.time_input("⏰ Orario Inizio", value=time(17, 0), key="new_ev_start")
-        with d3:
-            end_t = st.time_input("🏁 Orario Fine", value=time(18, 0), key="new_ev_end")
+    n_is_online = st.checkbox("🌐 Meeting Online (senza indirizzo fisico su mappa)")
+    n_link = ""
+    n_loc = ""
+    lat_val, lon_val = None, None
 
-        is_online = st.checkbox("🌐 Meeting online (disabilita indirizzo e abilita link chiamata)", value=False, key="new_ev_online")
-
-        if not is_online:
-            l1, l2 = st.columns([2, 1])
-            with l1:
-                location = st.text_input(
-                    "📍 Luogo (Indirizzo o Città per il marker sulla mappa)",
-                    placeholder="Es. Via Roma 10, Brescia",
-                    key="new_ev_location",
-                )
-            with l2:
-                reminder = st.selectbox(
-                    "🔔 Promemoria",
-                    options=REMINDER_OPTIONS,
-                    index=5,
-                    key="new_ev_reminder_pres",
-                )
-            meeting_link = ""
-            manual_lat = ""
-            manual_lon = ""
-            with st.expander("🧭 Coordinate GPS manuali (opzionale)"):
-                g1, g2 = st.columns(2)
-                manual_lat = g1.text_input("Latitudine (es. 45.5398)", value="", key="new_ev_lat")
-                manual_lon = g2.text_input("Longitudine (es. 10.2191)", value="", key="new_ev_lon")
-        else:
-            location = "Meeting Online"
-            manual_lat = ""
-            manual_lon = ""
-            link_options = ["— Seleziona un link salvato —", "— Inserisci / modifica manualmente —"] + [
-                f"{item['label']} ({item['url']})" for item in meeting_links
-            ]
-            col_lnk_sel, col_rem_on = st.columns([2, 1])
-            with col_lnk_sel:
-                selected_link_opt = st.selectbox(
-                    "🔗 Scegli dall'elenco link salvati nel pannello Admin",
-                    options=link_options,
-                    key="new_ev_link_select",
-                )
-            with col_rem_on:
-                reminder = st.selectbox(
-                    "🔔 Promemoria",
-                    options=REMINDER_OPTIONS,
-                    index=5,
-                    key="new_ev_reminder_on",
-                )
-
-            default_url_val = ""
-            if selected_link_opt not in ("— Seleziona un link salvato —", "— Inserisci / modifica manualmente —"):
-                idx_found = link_options.index(selected_link_opt) - 2
-                if 0 <= idx_found < len(meeting_links):
-                    default_url_val = meeting_links[idx_found]["url"]
-
-            meeting_link = st.text_input(
-                "🔗 Link alla chiamata online *",
-                value=default_url_val,
-                placeholder="https://meet.google.com/... oppure https://zoom.us/j/...",
-                key="new_ev_meeting_link",
-            )
-
-        assigned_to = st.multiselect(
-            "👥 A quali membri della famiglia deve comparire ed essere ricordato? *",
-            options=member_names,
-            default=member_names,
-            key="new_ev_assigned",
-        )
-
-        notes = st.text_area(
-            "📝 Note della missione",
-            placeholder="Inserisci dettagli utili, documenti da portare, codice accesso call...",
-            key="new_ev_notes",
-        )
-
-        send_push_now = st.checkbox(
-            "🔔 Invia subito notifica Pushover ai membri assegnati",
-            value=False,
-            key="new_ev_push",
-        )
-
-        if st.button("🚀 SALVA MISSIONE", use_container_width=True, key="btn_save_mission"):
-            if not title.strip():
-                st.error("Inserisci il titolo dell'appuntamento.")
-            elif not assigned_to:
-                st.error("Seleziona almeno un membro della famiglia a cui assegnare l'appuntamento.")
-            elif end_t < start_t:
-                st.error("L'orario di fine non può essere precedente all'orario di inizio.")
-            elif is_online and not meeting_link.strip():
-                st.error("Per un meeting online inserisci o seleziona il link alla chiamata.")
+    if n_is_online:
+        saved_labels = [f"{x['label']} ({x['url']})" for x in meeting_links]
+        if saved_labels:
+            pick_saved = st.selectbox("Seleziona un link salvato (opzionale)", options=["-- Inserisci manuale --"] + saved_labels)
+            if pick_saved != "-- Inserisci manuale --":
+                idx_s = saved_labels.index(pick_saved)
+                n_link = meeting_links[idx_s]["url"]
+        n_link = st.text_input("URL chiamata online", value=n_link, placeholder="https://meet.google.com/...")
+        n_loc = "Meeting Online"
+    else:
+        n_loc = st.text_input("Luogo / Indirizzo", placeholder="Es. Piazza Vittoria 1, Brescia")
+        g_c1, g_c2, g_c3 = st.columns([1.2, 1, 1])
+        if g_c1.button("📍 Geocodifica Indirizzo"):
+            g_lat, g_lon = geocode_address(n_loc)
+            if g_lat is not None and g_lon is not None:
+                st.session_state["new_ap_lat"] = g_lat
+                st.session_state["new_ap_lon"] = g_lon
+                st.success(f"Coordinate trovate: {g_lat:.5f}, {g_lon:.5f}")
             else:
-                lat, lon = None, None
-                if not is_online:
-                    if manual_lat.strip() and manual_lon.strip():
-                        try:
-                            lat = float(manual_lat.strip().replace(",", "."))
-                            lon = float(manual_lon.strip().replace(",", "."))
-                        except ValueError:
-                            st.warning("Coordinate manuali non valide, provo con la ricerca automatica dell'indirizzo.")
+                st.warning("Indirizzo non trovato: puoi inserire coordinate manuali qui a fianco.")
+        lat_val = g_c2.number_input("Latitudine (opz.)", value=float(st.session_state.get("new_ap_lat") or 0.0), format="%.6f")
+        lon_val = g_c3.number_input("Longitudine (opz.)", value=float(st.session_state.get("new_ap_lon") or 0.0), format="%.6f")
+        if lat_val == 0.0 and lon_val == 0.0:
+            lat_val, lon_val = None, None
 
-                    if lat is None and location.strip() and location.strip() != "Luogo non specificato":
-                        with st.spinner("Localizzazione punto missione sul radar..."):
-                            lat, lon = geocode_address(location.strip())
+    n_assigned = st.multiselect(
+        "👥 Membri assegnati",
+        options=member_names,
+        default=[st.session_state.active_user] if st.session_state.active_user in member_names else member_names,
+    )
+    n_notes = st.text_area("Note aggiuntive", placeholder="Dettagli, materiali, indicazioni...")
 
-                new_ap = {
+    if st.button("💾 Salva Missione", type="primary", use_container_width=True):
+        if not n_title.strip():
+            st.warning("Inserisci il titolo della missione.")
+        else:
+            final_lat, final_lon = lat_val, lon_val
+            if not n_is_online and (final_lat is None or final_lon is None) and n_loc.strip():
+                auto_lat, auto_lon = geocode_address(n_loc.strip())
+                final_lat, final_lon = auto_lat, auto_lon
+
+            family_obj.setdefault("appointments", []).append(
+                {
                     "id": f"MIS-{uuid.uuid4().hex[:6].upper()}",
-                    "title": title.strip(),
-                    "category": category,
-                    "date": str(ap_date),
-                    "start_time": start_t.strftime("%H:%M"),
-                    "end_time": end_t.strftime("%H:%M"),
-                    "location": "Meeting Online" if is_online else (location.strip() or "Luogo non specificato"),
-                    "lat": lat,
-                    "lon": lon,
-                    "is_online": is_online,
-                    "meeting_link": meeting_link.strip() if is_online else "",
-                    "reminder": reminder,
-                    "assigned_to": assigned_to,
-                    "notes": notes.strip(),
+                    "title": n_title.strip(),
+                    "category": n_cat,
+                    "date": n_date.strftime("%Y-%m-%d"),
+                    "start_time": n_start.strftime("%H:%M"),
+                    "end_time": n_end.strftime("%H:%M"),
+                    "location": "Meeting Online" if n_is_online else (n_loc.strip() or "Luogo non specificato"),
+                    "lat": final_lat,
+                    "lon": final_lon,
+                    "is_online": bool(n_is_online),
+                    "meeting_link": n_link.strip(),
+                    "reminder": n_rem,
+                    "assigned_to": n_assigned or list(member_names),
+                    "notes": n_notes.strip(),
                     "completed": False,
                     "push_last_sent": "",
                     "reminder_push_sent": {},
                 }
+            )
+            st.session_state["new_ap_lat"] = None
+            st.session_state["new_ap_lon"] = None
+            save_db(db)
+            st.success("Missione salvata!")
+            st.rerun()
 
-                if send_push_now:
-                    push_results = notify_appointment_pushover(new_ap, family_obj, is_auto_reminder=False)
-                    for m_name, ok, detail in push_results:
-                        if ok:
-                            st.success(f"Pushover {m_name}: {detail}")
-                        else:
-                            st.warning(f"Pushover {m_name}: {detail}")
-
-                family_obj["appointments"].append(new_ap)
+    st.markdown("---")
+    st.subheader("📥 Importa Eventi da Template CSV")
+    st.download_button(
+        label="⬇️ Scarica Template CSV (template_eventi_vice_family.csv)",
+        data=generate_csv_template_bytes(),
+        file_name="template_eventi_vice_family.csv",
+        mime="text/csv",
+    )
+    auto_geo_csv = st.checkbox("Geocodifica automaticamente gli indirizzi durante l'importazione", value=False)
+    up_csv_events = st.file_uploader("Carica file CSV eventi", type=["csv"], key="upload_events_csv")
+    if up_csv_events is not None:
+        if st.button("📥 Importa Missioni dal CSV", use_container_width=True):
+            cnt, errs = import_events_from_csv(up_csv_events, family_obj, member_names, auto_geocode=auto_geo_csv)
+            if cnt > 0:
                 save_db(db)
-
-                if is_online:
-                    st.success(f"Meeting online '{title}' salvato!")
-                elif lat is not None:
-                    st.success(f"Missione '{title}' salvata e posizionata sulla mappa!")
-                else:
-                    st.warning(
-                        f"Missione '{title}' salvata! Indirizzo non geocodificato automaticamente: potrai localizzarlo dalla mappa o inserire coordinate GPS."
-                    )
-
-    with tab_csv:
-        st.subheader("📥 Caricamento Massivo Eventi via Template CSV")
-        st.markdown(
-            "1. Scarica il **Template CSV** qui sotto.\n"
-            "2. Compila una riga per ogni evento (`date` in formato `YYYY-MM-DD` o `DD/MM/YYYY`, `assigned_to` con i nomi dei membri separati da `;`, `is_online` su `SI`/`NO` e `meeting_link` per le call).\n"
-            "3. Carica il file CSV compilato per importare tutti gli eventi nel calendario e nella lista."
-        )
-
-        tpl_bytes = generate_csv_template_bytes(member_names)
-        st.download_button(
-            label="⬇️ Scarica Template CSV",
-            data=tpl_bytes,
-            file_name="template_eventi_vice_family.csv",
-            mime="text/csv",
-        )
-
-        st.markdown("---")
-        uploaded_csv = st.file_uploader("Carica il file CSV compilato", type=["csv"], key="upload_events_csv")
-        geo_on_import = st.checkbox(
-            "Localizza automaticamente gli indirizzi fisici sulla mappa durante l'importazione",
-            value=False,
-        )
-
-        if uploaded_csv is not None:
-            if st.button("🚀 Importa Eventi dal CSV", use_container_width=True):
-                with st.spinner("Importazione eventi in corso..."):
-                    imported_n, import_errors = import_events_from_csv(
-                        uploaded_file=uploaded_csv,
-                        family_obj=family_obj,
-                        member_names=member_names,
-                        auto_geocode=geo_on_import,
-                    )
-                if imported_n > 0:
-                    save_db(db)
-                    st.success(f"Importati con successo {imported_n} eventi in '{current_family_name}'!")
-                if import_errors:
-                    for err_msg in import_errors:
-                        st.warning(err_msg)
+                st.success(f"Importate {cnt} missioni dal file CSV!")
+            for e in errs:
+                st.warning(e)
+            if cnt > 0:
+                st.rerun()
 
 
-# =============================================================================
-# PAGINA 3: PANNELLO ADMIN (FUSO ORARIO, PASSWORD, MEMBRI, APP, LINK, PO & GH)
-# =============================================================================
-elif nav_page == "⚙️ Impostazioni Famiglia & Password":
-    st.subheader(f"⚙️ Pannello Admin — {current_family_name}")
+# ==============================================================================
+# PAGINA 4: IMPOSTAZIONI FAMIGLIA (8 SCHEDE)
+# ==============================================================================
+elif nav_page == "⚙️ Impostazioni Famiglia":
+    st.subheader("⚙️ Impostazioni & Amministrazione Famiglia")
 
     tab_tz, tab_pwd, tab_members, tab_app, tab_links, tab_po, tab_gh, tab_fams = st.tabs(
         [
