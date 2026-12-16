@@ -1,7 +1,7 @@
 {
   "families": {
     "Famiglia Carè/Bonomini": {
-      "password": "sha256$badaccaf6b44c2a9$30860a6e90014b36a31e490054700e6315fc19c5b8146a8d2773cdbe3b0273fa",
+      "password": "sha256$91c690e92b757fd8$a788693ec9503543270c48130491a55fe1854e62a3f10f6b01fd0b9799d26ece",
       "meeting_links": [
         {
           "label": "BARESI",
@@ -238,7 +238,7 @@
       }
     },
     "Famiglia Carè": {
-      "password": "bc799f15a3184adcbb01c12298bfa48d$1659f590d3a8495d909960b0acef0c8259f9f6981972f31428317e8325223dd6",
+      "password": "sha256$f6111fba6aa87057$aaacb3f56275f3a7e6d5ef94ffaa9e05975d10d90933a4dc176eae8fad4eb967",
       "timezone": "Europe/Rome",
       "timezone_offset_hours": 0,
       "ui_style": {
@@ -255,7 +255,7 @@
           "color": "#00f0ff",
           "icon": "M",
           "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw",
-          "password_hash": "5a628673e3e0457284dc9d523737f50d$b6b481c14881947ab6f5839245d35fd121b2703a0e0932801db709ea38dc2155"
+          "password_hash": "sha256$5cf4fbf73afa0839$ae1c50c4bd303a291c58cab3e4cdfda59d165b1b016313978469d94319f00e1a"
         }
       ],
       "appointments": [],
@@ -267,7 +267,7 @@
       ],
       "pushover_config": {
         "api_token": "",
-        "default_user_key": "",
+        "default_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw",
         "priority": 0
       }
     }
