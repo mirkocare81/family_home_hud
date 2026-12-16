@@ -236,6 +236,40 @@
         "default_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw",
         "priority": 0
       }
+    },
+    "Famiglia Carè": {
+      "password": "bc799f15a3184adcbb01c12298bfa48d$1659f590d3a8495d909960b0acef0c8259f9f6981972f31428317e8325223dd6",
+      "timezone": "Europe/Rome",
+      "timezone_offset_hours": 0,
+      "ui_style": {
+        "primary_color": "#ff2a85",
+        "secondary_color": "#00f0ff",
+        "accent_color": "#ff9e00",
+        "glow_intensity": 1.0,
+        "card_radius": 14
+      },
+      "members": [
+        {
+          "name": "Mirko",
+          "role": "Admin",
+          "color": "#00f0ff",
+          "icon": "M",
+          "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw",
+          "password_hash": "5a628673e3e0457284dc9d523737f50d$b6b481c14881947ab6f5839245d35fd121b2703a0e0932801db709ea38dc2155"
+        }
+      ],
+      "appointments": [],
+      "meeting_links": [
+        {
+          "label": "Google Meet Famiglia",
+          "url": "https://meet.google.com/new"
+        }
+      ],
+      "pushover_config": {
+        "api_token": "",
+        "default_user_key": "",
+        "priority": 0
+      }
     }
   },
   "github_sync": {
