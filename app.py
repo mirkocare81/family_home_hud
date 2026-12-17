@@ -3164,8 +3164,11 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                         save_db(db)
                         st.success(f"Password aggiornata per {target_m_pwd_name}!")
 
-with tab_members:
-        st.markdown("Gestisci gli utenti registrati, l'email e le relative **Pushover User Key** individuali (opzionali se usi una chiave predefinita/di gruppo).")
+    with tab_members:
+        st.markdown(
+            "Gestisci gli utenti registrati, l'email e le relative **Pushover User Key** individuali "
+            "(opzionali se usi una chiave predefinita/di gruppo)."
+        )
         if members:
             member_rows = [
                 {
@@ -3184,7 +3187,11 @@ with tab_members:
             df_members.columns = ["Nome", "Ruolo", "Email", "Pushover User Key", "Colore HUD"]
             st.dataframe(df_members, use_container_width=True, hide_index=True)
 
-            edit_m_name = st.selectbox("Aggiorna Email & Pushover User Key per", options=member_names, key="edit_po_key_sel")
+            edit_m_name = st.selectbox(
+                "Aggiorna Email & Pushover User Key per",
+                options=member_names,
+                key="edit_po_key_sel",
+            )
             current_m = next((m for m in members if m["name"] == edit_m_name), {})
             updated_m_email = st.text_input(
                 "Email membro (per ripristino password)",
