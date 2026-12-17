@@ -3164,10 +3164,23 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                         save_db(db)
                         st.success(f"Password aggiornata per {target_m_pwd_name}!")
 
-    with tab_members:
+   with tab_members:
         st.markdown("Gestisci gli utenti registrati, l'email e le relative **Pushover User Key** individuali (opzionali se usi una chiave predefinita/di gruppo).")
         if members:
-            df_members = pd.DataFrame(members)[["name", "role", "email", "pushover_user_key", "color"]]
+            member_rows = [
+                {
+                    "name": m.get("name", ""),
+                    "role": m.get("role", "Membro"),
+                    "email": m.get("email", ""),
+                    "pushover_user_key": m.get("pushover_user_key", ""),
+                    "color": m.get("color", "#00f0ff"),
+                }
+                for m in members
+            ]
+            df_members = pd.DataFrame(
+                member_rows,
+                columns=["name", "role", "email", "pushover_user_key", "color"],
+            )
             df_members.columns = ["Nome", "Ruolo", "Email", "Pushover User Key", "Colore HUD"]
             st.dataframe(df_members, use_container_width=True, hide_index=True)
 
