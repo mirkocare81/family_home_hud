@@ -220,6 +220,28 @@
           "completed": true,
           "push_last_sent": "14/12/2026 11:58",
           "reminder_push_sent": {}
+        },
+        {
+          "id": "MIS-FAEC8A",
+          "title": "Vai a prendere Lorenzo",
+          "category": "Famiglia",
+          "date": "2026-12-17",
+          "start_time": "13:20",
+          "end_time": "14:20",
+          "location": "Via Sant'Iago, 19, 25087 Salò BS",
+          "lat": null,
+          "lon": null,
+          "is_online": false,
+          "meeting_link": "",
+          "reminder": "30 minuti prima",
+          "assigned_to": [
+            "Mirko",
+            "Elisa"
+          ],
+          "notes": "",
+          "completed": false,
+          "push_last_sent": "17/12/2026 08:20",
+          "reminder_push_sent": {}
         }
       ],
       "timezone": "Europe/Rome",
