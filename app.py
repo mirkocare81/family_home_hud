@@ -3164,7 +3164,7 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
                         save_db(db)
                         st.success(f"Password aggiornata per {target_m_pwd_name}!")
 
-   with tab_members:
+with tab_members:
         st.markdown("Gestisci gli utenti registrati, l'email e le relative **Pushover User Key** individuali (opzionali se usi una chiave predefinita/di gruppo).")
         if members:
             member_rows = [
