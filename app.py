@@ -143,13 +143,32 @@ def hash_password(plain_password: str) -> str:
 def verify_password(plain_password: str, stored_value: str) -> bool:
     if not stored_value:
         return False
+
+    # Formato attuale: pbkdf2_sha256$<salt>$<digest_hex>
     if stored_value.startswith("pbkdf2_sha256$"):
         parts = stored_value.split("$", 2)
         if len(parts) != 3:
             return False
         _, salt, expected_hex = parts
-        dk = hashlib.pbkdf2_hmac("sha256", plain_password.encode("utf-8"), salt.encode("utf-8"), 120000)
+        dk = hashlib.pbkdf2_hmac(
+            "sha256",
+            plain_password.encode("utf-8"),
+            salt.encode("utf-8"),
+            120000,
+        )
         return secrets.compare_digest(dk.hex(), expected_hex)
+
+    # Formato legacy in family_database.json: sha256$<salt>$<digest_hex>
+    if stored_value.startswith("sha256$"):
+        parts = stored_value.split("$", 2)
+        if len(parts) != 3:
+            return False
+        _, salt, expected_hex = parts
+        digest_hex = hashlib.sha256(
+            f"{salt}{plain_password}".encode("utf-8")
+        ).hexdigest()
+        return secrets.compare_digest(digest_hex, expected_hex)
+
     return secrets.compare_digest(plain_password, stored_value)
 
 
@@ -1652,7 +1671,6 @@ def notify_appointment_pushover(
     family_obj: dict,
     is_auto_reminder: bool = False,
 ) -> list[tuple[str, bool, str]]:
-    """Invia notifica Pushover ai membri assegnati (usando chiave utente o chiave predefinita/gruppo)."""
     po_cfg = family_obj.get("pushover_config", {})
     api_token, default_user_key = get_resolved_pushover_credentials(po_cfg)
     priority = int(po_cfg.get("priority", 0))
@@ -1722,7 +1740,6 @@ def auto_notify_active_reminders(
     family_obj: dict,
     db_ref: dict,
 ) -> list[tuple[str, str, bool, str]]:
-    """Invia Pushover una sola volta per (appuntamento, promemoria) quando entra nella finestra attiva."""
     po_cfg = family_obj.get("pushover_config", {})
     api_token, default_user_key = get_resolved_pushover_credentials(po_cfg)
     has_any_user_key = bool(default_user_key) or any(
@@ -1767,7 +1784,6 @@ def _parse_hhmm(raw_t: str, fallback: time) -> time:
 
 
 def render_edit_appointment_panel(ap: dict, family_obj: dict, db_ref: dict, edit_key: str) -> None:
-    """Mostra il modulo per modificare un evento già salvato."""
     member_names = [m["name"] for m in family_obj.get("members", [])]
     meeting_links = family_obj.get("meeting_links", [])
 
@@ -2104,7 +2120,7 @@ def render_appointment_card(ap: dict, family_obj: dict, db_ref: dict, key_prefix
 
 
 # =============================================================================
-# 1. HOME / LANDING PAGE (SCELTA FAMIGLIA + PASSWORD FAMIGLIA O UTENTE + EMAIL RESET)
+# 1. HOME / LANDING PAGE
 # =============================================================================
 if not st.session_state.authenticated_family:
     st.markdown(
@@ -2400,7 +2416,6 @@ with st.sidebar:
         st.session_state.editing_appointment_key = None
         st.rerun()
 
-# Header principale
 st.markdown(
     f"""
     <div class="vice-hero">
@@ -2422,7 +2437,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Banner promemoria attivi + invio automatico Pushover senza duplicati
 active_reminders = get_active_reminders(appointments, st.session_state.active_user, family_obj)
 if active_reminders:
     auto_push_logs = auto_notify_active_reminders(active_reminders, family_obj, db)
@@ -2464,7 +2478,7 @@ filtered_appointments.sort(key=lambda x: (x.get("date", ""), x.get("start_time",
 
 
 # =============================================================================
-# PAGINA 0: CALENDARIO MENSILE INTERATTIVO (STILE GTA VI / VICE CITY HUD)
+# PAGINA 0: CALENDARIO MENSILE INTERATTIVO
 # =============================================================================
 if nav_page == "📅 Calendario Mensile":
     st.markdown(
@@ -2852,7 +2866,7 @@ elif nav_page == "🗺️ Mappa Missioni & Lista":
 
 
 # =============================================================================
-# PAGINA 2: AGGIUNGI NUOVO APPUNTAMENTO / MISSIONE (SINGOLO O DA TEMPLATE CSV)
+# PAGINA 2: AGGIUNGI NUOVO APPUNTAMENTO / MISSIONE
 # =============================================================================
 elif nav_page == "➕ Nuova Missione / Appuntamento":
     tab_single, tab_csv = st.tabs(["➕ Singolo Appuntamento", "📥 Importa da Template CSV"])
@@ -3064,7 +3078,7 @@ elif nav_page == "➕ Nuova Missione / Appuntamento":
 
 
 # =============================================================================
-# PAGINA 3: PANNELLO ADMIN (FUSO ORARIO, PASSWORD, MEMBRI, APP, LINK, PO & GH)
+# PAGINA 3: PANNELLO ADMIN
 # =============================================================================
 elif nav_page == "⚙️ Impostazioni Famiglia & Password":
     st.subheader(f"⚙️ Pannello Admin — {current_family_name}")
