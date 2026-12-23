@@ -14,12 +14,76 @@
       },
       "meeting_links": [
         {
-          "label": "Google Meet Famiglia",
-          "url": "https://meet.google.com/new"
+          "label": "BARESI",
+          "url": "https://meet.google.com/fff-gknc-mnx"
         },
         {
-          "label": "Zoom Stanza Principale",
-          "url": "https://zoom.us/"
+          "label": "BERTOLDI",
+          "url": "https://meet.google.com/jrh-bvhg-skb"
+        },
+        {
+          "label": "BONOMINI SILVIA",
+          "url": "https://meet.google.com/vvo-qram-mfm"
+        },
+        {
+          "label": "BONOMINI SINTIA",
+          "url": "https://meet.google.com/wiw-qqix-uyd"
+        },
+        {
+          "label": "CANCELLERINI",
+          "url": "https://meet.google.com/mgu-hext-dvz"
+        },
+        {
+          "label": "CAVALLERI",
+          "url": "https://meet.google.com/ssd-mesj-rck"
+        },
+        {
+          "label": "FACCHETTI",
+          "url": "https://meet.google.com/xrv-bvbg-qvz?authuser=0"
+        },
+        {
+          "label": "FALCHETTI",
+          "url": "https://meet.google.com/tgn-uqjo-asm"
+        },
+        {
+          "label": "FESTA",
+          "url": "https://meet.google.com/qrw-uszp-eum"
+        },
+        {
+          "label": "HADDEN",
+          "url": "https://meet.google.com/oia-ucsp-pvm"
+        },
+        {
+          "label": "IACONO",
+          "url": "https://meet.google.com/xuf-xccd-gjy"
+        },
+        {
+          "label": "MARTA",
+          "url": "https://meet.google.com/ift-ttce-odx"
+        },
+        {
+          "label": "PAVONI",
+          "url": "https://meet.google.com/opi-rvbw-jyp"
+        },
+        {
+          "label": "SONCINA",
+          "url": "https://meet.google.com/rmg-cesd-ubh"
+        },
+        {
+          "label": "TAFFELLI",
+          "url": "https://meet.google.com/cwa-ucuj-phw"
+        },
+        {
+          "label": "VARISCO",
+          "url": "https://meet.google.com/zgt-aosb-ppx"
+        },
+        {
+          "label": "VIANI",
+          "url": "https://meet.google.com/nbn-khvy-gjd"
+        },
+        {
+          "label": "ZANE",
+          "url": "https://meet.google.com/rao-ojgm-eui"
         }
       ],
       "pushover_config": {
@@ -76,8 +140,8 @@
     "repo": "family_home_hud",
     "path": "family_database.json",
     "branch": "main",
-    "last_sync": "23/12/2026 07:24:11",
-    "last_sync_status": "ERRORE: Configura Token, Owner, Repository e Percorso file per sincronizzare su GitHub.",
+    "last_sync": "23/12/2026 07:25:08",
+    "last_sync_status": "OK: Caricato su mirkocare81/family_home_hud (main:family_database.json)",
     "last_sync_mode": "manuale"
   }
 }
