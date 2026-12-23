@@ -661,7 +661,7 @@ def build_study_plan_pdf_bytes(plan: dict, family_name: str) -> bytes:
 
 
 # =============================================================================
-# PUSHOVER & GITHUB SYNC
+# PUSHOVER & GITHUB SYNC (CON WORKER IN BACKGROUND OGNI 2 MINUTI)
 # =============================================================================
 def default_github_config() -> dict:
     return {
@@ -786,7 +786,7 @@ def push_json_to_github(gh_cfg: dict, mode: str = "manuale") -> tuple[bool, str]
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "ViceFamilyHUD/6.7",
+        "User-Agent": "ViceFamilyHUD/6.8",
     }
 
     existing_sha = None
@@ -1075,7 +1075,7 @@ def geocode_address(address: str) -> tuple[float | None, float | None]:
         queries.append(f"{clean_addr}, Italia")
     for q in queries:
         url = f"https://nominatim.openstreetmap.org/search?q={urllib.parse.quote(q)}&format=json&limit=1"
-        req = urllib.request.Request(url, headers={"User-Agent": "ViceFamilyAgendaHUD/6.7"})
+        req = urllib.request.Request(url, headers={"User-Agent": "ViceFamilyAgendaHUD/6.8"})
         try:
             with urllib.request.urlopen(req, timeout=8) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
@@ -1217,50 +1217,6 @@ def import_events_from_csv(uploaded_file, family_obj: dict, member_names: list[s
     return imported_count, errors
 
 
-def generate_meeting_links_csv_template_bytes() -> bytes:
-    rows = [{"label": "Google Meet Pediatra", "url": "https://meet.google.com/new"}]
-    out = io.StringIO()
-    writer = csv.DictWriter(out, fieldnames=LINKS_CSV_TEMPLATE_COLUMNS)
-    writer.writeheader()
-    writer.writerows(rows)
-    return out.getvalue().encode("utf-8-sig")
-
-
-def import_meeting_links_from_csv(uploaded_file, family_obj: dict) -> tuple[int, list[str]]:
-    errors, added = [], 0
-    try:
-        text_data = uploaded_file.getvalue().decode("utf-8-sig", errors="replace")
-    except Exception as e:
-        return 0, [f"Errore lettura CSV link: {e}"]
-    try:
-        dialect = csv.Sniffer().sniff("\n".join(text_data.splitlines()[:5]), delimiters=",;\t")
-    except Exception:
-        dialect = csv.excel
-    reader = csv.DictReader(io.StringIO(text_data), dialect=dialect)
-    if not reader.fieldnames:
-        return 0, ["CSV link privo di intestazioni."]
-    norm_cols = {str(h).strip().lower(): h for h in reader.fieldnames if h}
-    url_col = norm_cols.get("url") or norm_cols.get("link")
-    lbl_col = norm_cols.get("label") or norm_cols.get("nome") or norm_cols.get("titolo")
-    if not url_col:
-        return 0, ["Colonna 'url' mancante."]
-    existing_links = family_obj.setdefault("meeting_links", [])
-    existing_urls = {str(x.get("url") or "").strip() for x in existing_links}
-    for idx, row in enumerate(reader, start=2):
-        u = str(row.get(url_col) or "").strip()
-        if not u:
-            continue
-        if not u.startswith(("http://", "https://")):
-            errors.append(f"Riga {idx}: URL non valido ('{u}').")
-            continue
-        lbl = (str(row.get(lbl_col) or "").strip() if lbl_col else "") or u
-        if u not in existing_urls:
-            existing_links.append({"label": lbl, "url": u})
-            existing_urls.add(u)
-            added += 1
-    return added, errors
-
-
 def build_events_excel_bytes(appointments_list: list[dict], family_name: str) -> bytes:
     rows = []
     for ap in appointments_list:
@@ -1348,7 +1304,7 @@ def render_meeting_link_html(meeting_link: str, is_completed: bool, secondary_co
 
 def render_neural_map_box(online_items: list[dict], members_list: list[dict], ui_style: dict, height: int = 450) -> None:
     member_color_map = {m.get("name"): m.get("color", ui_style["secondary_color"]) for m in members_list}
-    c_prim, c_sec, c_acc = ui_style["primary_color"], ui_style["secondary_color"], ui_style["accent_color"]
+    c_prim, c_sec = ui_style["primary_color"], ui_style["secondary_color"]
     glow, rad = ui_style["glow_intensity"], ui_style["card_radius"]
 
     if not online_items:
@@ -1667,7 +1623,7 @@ if not st.session_state.authenticated_family:
     st.markdown(
         """
         <div class="vice-hero" style="max-width:760px;margin:24px auto 20px auto;text-align:center;">
-            <div style="color:#00f0ff;font-weight:800;letter-spacing:2px;font-size:0.82rem;">VICE CITY FAMILY NETWORK // HUD v6.7</div>
+            <div style="color:#00f0ff;font-weight:800;letter-spacing:2px;font-size:0.82rem;">VICE CITY FAMILY NETWORK // HUD v6.8</div>
             <h1 class="vice-hero-title">VICE FAMILY // AGENDA &amp; MISSIONI</h1>
             <p class="vice-hero-sub">Seleziona la famiglia, accedi e gestisci missioni, calendario, mappa, Planning Studio e notifiche Pushover.</p>
         </div>
@@ -1730,6 +1686,11 @@ with st.sidebar:
             "⚙️ Impostazioni Famiglia & Password",
         ],
     )
+
+    gh_sidebar = db.get("github_sync", {})
+    if gh_sidebar.get("last_sync"):
+        st.caption(f"☁️ Ultimo sync GitHub:\n{gh_sidebar['last_sync']} ({gh_sidebar.get('last_sync_mode', '')})")
+
     if st.button("🚪 Cambia Famiglia / Esci", use_container_width=True):
         st.session_state.authenticated_family = None
         st.rerun()
@@ -1982,12 +1943,52 @@ elif nav_page == "⚙️ Impostazioni Famiglia & Password":
     with tab_gh:
         gh_cfg = db.setdefault("github_sync", default_github_config())
         gh_en = st.checkbox("Abilita Sync GitHub", value=bool(gh_cfg.get("enabled", False)))
+        gh_auto = st.checkbox(
+            "Sincronizzazione automatica in background ogni 2 minuti",
+            value=bool(gh_cfg.get("auto_sync_enabled", True)),
+        )
         gh_tok = st.text_input("GitHub Token", value=get_resolved_github_token(gh_cfg), type="password")
-        gh_own = st.text_input("Owner", value=gh_cfg.get("owner", ""))
-        gh_rep = st.text_input("Repo", value=gh_cfg.get("repo", ""))
-        if st.button("☁️ Salva e Sincronizza"):
-            gh_cfg.update({"enabled": gh_en, "token": gh_tok.strip(), "owner": gh_own.strip(), "repo": gh_rep.strip()})
+        c_r1, c_r2 = st.columns(2)
+        gh_own = c_r1.text_input("Owner", value=gh_cfg.get("owner", ""))
+        gh_rep = c_r2.text_input("Repo", value=gh_cfg.get("repo", ""))
+        c_p1, c_p2 = st.columns(2)
+        gh_path = c_p1.text_input("Percorso file", value=gh_cfg.get("path", JSON_DB_PATH))
+        gh_branch = c_p2.text_input("Branch", value=gh_cfg.get("branch", "main"))
+
+        if gh_cfg.get("last_sync"):
+            st.caption(
+                f"Ultimo sync: {gh_cfg['last_sync']} — {gh_cfg.get('last_sync_mode', '')} — {gh_cfg.get('last_sync_status', '')}"
+            )
+
+        b_save, b_now = st.columns(2)
+        if b_save.button("💾 Salva Impostazioni GitHub", use_container_width=True):
+            gh_cfg.update(
+                {
+                    "enabled": gh_en,
+                    "auto_sync_enabled": gh_auto,
+                    "token": gh_tok.strip(),
+                    "owner": gh_own.strip(),
+                    "repo": gh_rep.strip(),
+                    "path": gh_path.strip() or JSON_DB_PATH,
+                    "branch": gh_branch.strip() or "main",
+                }
+            )
+            save_db(db)
+            st.success("Impostazioni GitHub salvate.")
+        if b_now.button("☁️ Sincronizza Ora", use_container_width=True):
+            gh_cfg.update(
+                {
+                    "enabled": True,
+                    "auto_sync_enabled": gh_auto,
+                    "token": gh_tok.strip(),
+                    "owner": gh_own.strip(),
+                    "repo": gh_rep.strip(),
+                    "path": gh_path.strip() or JSON_DB_PATH,
+                    "branch": gh_branch.strip() or "main",
+                }
+            )
             save_db(db)
             ok, msg = push_json_to_github(gh_cfg, mode="manuale")
             record_github_sync_result("manuale", ok, msg)
             (st.success if ok else st.error)(msg)
+            st.rerun()
