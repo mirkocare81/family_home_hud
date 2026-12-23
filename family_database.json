@@ -1,268 +1,8 @@
 {
   "families": {
-    "Famiglia Carè/Bonomini": {
-      "password": "sha256$91c690e92b757fd8$a788693ec9503543270c48130491a55fe1854e62a3f10f6b01fd0b9799d26ece",
+    "La nostra famiglia": {
+      "password": "pbkdf2_sha256$f89ee4b6b3574f9a7f305030cdb24093$53e46d49150be398c8b51f9277b61999be669b01088b0dc5750342d956bcff9c",
       "recovery_email": "mirko.care81@gmail.com",
-      "meeting_links": [
-        {
-          "label": "BARESI",
-          "url": "https://meet.google.com/fff-gknc-mnx"
-        },
-        {
-          "label": "BERTOLDI",
-          "url": "https://meet.google.com/jrh-bvhg-skb"
-        },
-        {
-          "label": "BONOMINI SILVIA",
-          "url": "https://meet.google.com/vvo-qram-mfm"
-        },
-        {
-          "label": "BONOMINI SINTIA",
-          "url": "https://meet.google.com/wiw-qqix-uyd"
-        },
-        {
-          "label": "CANCELLERINI",
-          "url": "https://meet.google.com/mgu-hext-dvz"
-        },
-        {
-          "label": "CAVALLERI",
-          "url": "https://meet.google.com/ssd-mesj-rck"
-        },
-        {
-          "label": "FACCHETTI",
-          "url": "https://meet.google.com/xrv-bvbg-qvz?authuser=0"
-        },
-        {
-          "label": "FALCHETTI",
-          "url": "https://meet.google.com/tgn-uqjo-asm"
-        },
-        {
-          "label": "FESTA",
-          "url": "https://meet.google.com/qrw-uszp-eum"
-        },
-        {
-          "label": "HADDEN",
-          "url": "https://meet.google.com/oia-ucsp-pvm"
-        },
-        {
-          "label": "IACONO",
-          "url": "https://meet.google.com/xuf-xccd-gjy"
-        },
-        {
-          "label": "MARTA",
-          "url": "https://meet.google.com/ift-ttce-odx"
-        },
-        {
-          "label": "PAVONI",
-          "url": "https://meet.google.com/opi-rvbw-jyp"
-        },
-        {
-          "label": "SONCINA",
-          "url": "https://meet.google.com/rmg-cesd-ubh"
-        },
-        {
-          "label": "TAFFELLI",
-          "url": "https://meet.google.com/cwa-ucuj-phw"
-        },
-        {
-          "label": "VARISCO",
-          "url": "https://meet.google.com/zgt-aosb-ppx"
-        },
-        {
-          "label": "VIANI",
-          "url": "https://meet.google.com/nbn-khvy-gjd"
-        },
-        {
-          "label": "ZANE",
-          "url": "https://meet.google.com/rao-ojgm-eui"
-        },
-        {
-          "label": "MCKENNA",
-          "url": "https://meet.google.com/xiv-gjhv-aqi"
-        }
-      ],
-      "members": [
-        {
-          "name": "Mirko",
-          "role": "Admin",
-          "color": "#00f0ff",
-          "icon": "M",
-          "password_hash": "sha256$badaccaf6b44c2a9$30860a6e90014b36a31e490054700e6315fc19c5b8146a8d2773cdbe3b0273fa",
-          "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw",
-          "email": "mirko.care81@gmail.com"
-        },
-        {
-          "name": "Elisa",
-          "role": "Membro",
-          "color": "#e873ff",
-          "icon": "E",
-          "password_hash": "sha256$1f259cd3bef7e18c$565de6ab8555e76a43a8bb8a1ff56d5b1166020f4373aca2617091e2397d812f",
-          "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw"
-        },
-        {
-          "name": "Lorenzo",
-          "role": "Membro",
-          "color": "#2c75ff",
-          "icon": "L",
-          "password_hash": "sha256$43eb5a881ea05766$528d418c2d5ff21534e801ce6304b65cb6587303ab703d6d2084860659bb4b6f",
-          "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw"
-        },
-        {
-          "name": "Giulia",
-          "role": "Membro",
-          "color": "#fb85ff",
-          "icon": "G",
-          "password_hash": "sha256$f797fd5147661dd2$45a17f389164003847a9993eb11e99b045eddaa0b627dda0d8aecf3718421f9f",
-          "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw"
-        }
-      ],
-      "appointments": [
-        {
-          "id": "MIS-01BA9C",
-          "title": "Pediatra Giulia",
-          "category": "Salute",
-          "date": "2026-12-10",
-          "start_time": "18:00",
-          "end_time": "18:30",
-          "location": "Piazza del Comune 9 - 25080 Prevalle",
-          "lat": 45.5451176,
-          "lon": 10.4184675,
-          "is_online": false,
-          "meeting_link": "",
-          "reminder": "30 minuti prima",
-          "assigned_to": [
-            "Mirko"
-          ],
-          "notes": "",
-          "completed": true,
-          "push_last_sent": "",
-          "reminder_push_sent": {}
-        },
-        {
-          "id": "MIS-F0A116",
-          "title": "Cena dai nonni",
-          "category": "Evento / Tempo Libero",
-          "date": "2026-12-10",
-          "start_time": "19:30",
-          "end_time": "22:00",
-          "location": "Via Inga 15 - 25077 Roè Volciano",
-          "lat": 45.6152192,
-          "lon": 10.5044287,
-          "is_online": false,
-          "meeting_link": "",
-          "reminder": "1 ora prima",
-          "assigned_to": [
-            "Mirko"
-          ],
-          "notes": "Porta regalo Zia Erika",
-          "completed": true,
-          "push_last_sent": "",
-          "reminder_push_sent": {}
-        },
-        {
-          "id": "MIS-107E68",
-          "title": "Personal Mirko/Lorenzo",
-          "category": "Scuola / Sport",
-          "date": "2026-12-11",
-          "start_time": "18:00",
-          "end_time": "19:00",
-          "location": "Azzurra Fitness Club - Via Bruno Corti, 18, 25089 Villanuova sul Clisi",
-          "lat": 45.604895895578125,
-          "lon": 10.46087866861476,
-          "is_online": false,
-          "meeting_link": "",
-          "reminder": "1 ora prima",
-          "assigned_to": [
-            "Mirko"
-          ],
-          "notes": "",
-          "completed": true,
-          "push_last_sent": "11/12/2026 09:04",
-          "reminder_push_sent": {}
-        },
-        {
-          "id": "MIS-A8E2EC",
-          "title": "Cena aziendale Mirko",
-          "category": "Lavoro / Commissioni",
-          "date": "2026-12-11",
-          "start_time": "19:30",
-          "end_time": "23:59",
-          "location": "Via Cogozzo di Sotto, 12, 25081 Bedizzole",
-          "lat": 45.5096545,
-          "lon": 10.4351708,
-          "is_online": false,
-          "meeting_link": "",
-          "reminder": "30 minuti prima",
-          "assigned_to": [
-            "Mirko"
-          ],
-          "notes": "",
-          "completed": true,
-          "push_last_sent": "11/12/2026 09:07",
-          "reminder_push_sent": {}
-        },
-        {
-          "id": "MIS-62A6B5",
-          "title": "Colloquio McKenna",
-          "category": "Scuola / Sport",
-          "date": "2026-12-14",
-          "start_time": "12:20",
-          "end_time": "12:30",
-          "location": "Meeting Online",
-          "lat": null,
-          "lon": null,
-          "is_online": true,
-          "meeting_link": "https://meet.google.com/xiv-gjhv-aqi",
-          "reminder": "10 minuti prima",
-          "assigned_to": [
-            "Mirko",
-            "Elisa"
-          ],
-          "notes": "",
-          "completed": true,
-          "push_last_sent": "14/12/2026 11:58",
-          "reminder_push_sent": {}
-        },
-        {
-          "id": "MIS-FAEC8A",
-          "title": "Vai a prendere Lorenzo",
-          "category": "Famiglia",
-          "date": "2026-12-17",
-          "start_time": "13:20",
-          "end_time": "14:20",
-          "location": "Via Sant'Iago, 19, 25087 Salò BS",
-          "lat": 45.60900899480026,
-          "lon": 10.514259985811604,
-          "is_online": false,
-          "meeting_link": "",
-          "reminder": "30 minuti prima",
-          "assigned_to": [
-            "Mirko",
-            "Elisa"
-          ],
-          "notes": "",
-          "completed": false,
-          "push_last_sent": "17/12/2026 08:20",
-          "reminder_push_sent": {}
-        }
-      ],
-      "timezone": "Europe/Rome",
-      "timezone_offset_hours": 0,
-      "ui_style": {
-        "primary_color": "#ff2a85",
-        "secondary_color": "#0081ff",
-        "accent_color": "#ff9e00",
-        "glow_intensity": 1.3,
-        "card_radius": 13
-      },
-      "pushover_config": {
-        "api_token": "",
-        "default_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw",
-        "priority": 0
-      }
-    },
-    "Famiglia Carè": {
-      "password": "sha256$f6111fba6aa87057$aaacb3f56275f3a7e6d5ef94ffaa9e05975d10d90933a4dc176eae8fad4eb967",
       "timezone": "Europe/Rome",
       "timezone_offset_hours": 0,
       "ui_style": {
@@ -272,28 +12,60 @@
         "glow_intensity": 1.0,
         "card_radius": 14
       },
+      "meeting_links": [
+        {
+          "label": "Google Meet Famiglia",
+          "url": "https://meet.google.com/new"
+        },
+        {
+          "label": "Zoom Stanza Principale",
+          "url": "https://zoom.us/"
+        }
+      ],
+      "pushover_config": {
+        "api_token": "",
+        "default_user_key": "",
+        "priority": 0
+      },
       "members": [
         {
           "name": "Mirko",
           "role": "Admin",
           "color": "#00f0ff",
           "icon": "M",
-          "pushover_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw",
-          "password_hash": "sha256$5cf4fbf73afa0839$ae1c50c4bd303a291c58cab3e4cdfda59d165b1b016313978469d94319f00e1a"
-        }
-      ],
-      "appointments": [],
-      "meeting_links": [
+          "pushover_user_key": "aa6nimrjvx2rfnw1cndrt1t123busm",
+          "email": "mirko.care@hotmail.com",
+          "password_hash": "pbkdf2_sha256$e4f0b89cb7726feb6989e5e5861e3ba8$11aea1a455d0426b64519160b6f2033244eaaadf9470fe6d12f8e7a62f13b700"
+        },
         {
-          "label": "Google Meet Famiglia",
-          "url": "https://meet.google.com/new"
+          "name": "Lorenzo",
+          "role": "Membro",
+          "color": "#00f0ff",
+          "icon": "L",
+          "pushover_user_key": "aa6nimrjvx2rfnw1cndrt1t123busm",
+          "email": "lorenzo.care@hotmail.com",
+          "password_hash": "pbkdf2_sha256$aed214a782babc1fa6360b061bb98795$08bdb86007bb335f37f844c0c9d9641e03867431ef4949165c938116f5c1c56b"
+        },
+        {
+          "name": "Giulia",
+          "role": "Membro",
+          "color": "#00f0ff",
+          "icon": "G",
+          "pushover_user_key": "aa6nimrjvx2rfnw1cndrt1t123busm",
+          "email": "giulia.care@hotmail.com",
+          "password_hash": "pbkdf2_sha256$d5286ac71aaf1eaf01642f434598254c$5bf11aaed225fa5ac44577d6048bd1fb4e78f49c4d0e48eee4cdb9a295c21753"
+        },
+        {
+          "name": "Elisa",
+          "role": "Membro",
+          "color": "#00f0ff",
+          "icon": "E",
+          "pushover_user_key": "aa6nimrjvx2rfnw1cndrt1t123busm",
+          "email": "commerciale@bpabonomini.it",
+          "password_hash": "pbkdf2_sha256$a89ea6a1e314eea63797cdb889399be6$0c88dcce600e06a0b6aeb8adeb96ed413ce499eeae7c96ee3e63e6b9f5b5ad5e"
         }
       ],
-      "pushover_config": {
-        "api_token": "",
-        "default_user_key": "ueipmwsnpvr1xewjxr4872cmaxoozw",
-        "priority": 0
-      }
+      "appointments": []
     }
   },
   "github_sync": {
@@ -304,8 +76,8 @@
     "repo": "family_home_hud",
     "path": "family_database.json",
     "branch": "main",
-    "last_sync": "17/12/2026 08:27:08",
-    "last_sync_mode": "automatica (2m)",
-    "last_sync_status": "ERRORE: Configura Token, Owner, Repository e Percorso file per sincronizzare su GitHub."
+    "last_sync": "23/12/2026 07:24:11",
+    "last_sync_status": "ERRORE: Configura Token, Owner, Repository e Percorso file per sincronizzare su GitHub.",
+    "last_sync_mode": "manuale"
   }
 }
