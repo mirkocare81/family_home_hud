@@ -269,7 +269,7 @@
     "repo": "family_home_hud",
     "path": "family_database.json",
     "branch": "main",
-    "last_sync": "23/12/2026 07:53:19",
+    "last_sync": "23/12/2026 15:53:40",
     "last_sync_status": "ERRORE: Configura Token, Owner, Repository e Percorso file per sincronizzare su GitHub.",
     "last_sync_mode": "manuale"
   }
